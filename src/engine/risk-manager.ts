@@ -23,7 +23,6 @@ export class RiskManager {
   canTrade(signal: TradeSignal, portfolioValue: number, cashBalance: number): {
     allowed: boolean;
     reason: string;
-    adjustedAmount?: number;
   } {
     // 1. 冷却时间检查
     const lastTrade = this.lastTradeTime.get(signal.pair);

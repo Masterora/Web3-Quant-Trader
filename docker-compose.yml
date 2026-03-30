@@ -1,0 +1,40 @@
+services:
+  trader:
+    build: .
+    container_name: web3-quant-trader
+    restart: unless-stopped
+    ports:
+      - "${DASHBOARD_PORT:-3088}:3088"
+    volumes:
+      - ./data:/app/data
+      - ./logs:/app/logs
+      - ./config.yaml:/app/config.yaml:ro
+      - ./.env:/app/.env:ro
+    environment:
+      - NODE_ENV=production
+    networks:
+      - trader-net
+
+  # Optional: PostgreSQL for production deployments
+  # Uncomment to use instead of SQLite
+  # postgres:
+  #   image: postgres:16-alpine
+  #   container_name: trader-postgres
+  #   restart: unless-stopped
+  #   environment:
+  #     POSTGRES_DB: trader
+  #     POSTGRES_USER: trader
+  #     POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme}
+  #   volumes:
+  #     - pgdata:/var/lib/postgresql/data
+  #   ports:
+  #     - "5432:5432"
+  #   networks:
+  #     - trader-net
+
+networks:
+  trader-net:
+    driver: bridge
+
+# volumes:
+#   pgdata:

@@ -6,15 +6,18 @@ import { initLogger, getLogger } from './utils/logger';
 import { initDatabase, closeDatabase } from './data/database';
 import { TradingEngine } from './engine/trading-engine';
 import { Dashboard } from './web/dashboard';
+import { Container, TOKENS, EventBus } from './core';
+import { StrategyRegistry } from './strategies/registry';
+import { ExchangeRegistry } from './exchanges/registry';
+import { NotificationRegistry } from './notifications/notification-registry';
+import { TelegramChannel, DiscordChannel, SlackChannel, WebhookChannel } from './notifications/channels';
+import { CrossChainArbStrategy } from './strategies/cross-chain-arb';
+import { MLStrategy } from './strategies/ml';
+import { SentimentStrategy } from './strategies/sentiment';
+import { WhaleStrategy } from './strategies/onchain';
 
 /**
- * Web3 Quant Trader - Main Entry Point
- *
- * 一条命令启动:
- *   npm run dev          # 开发模式 (paper trading)
- *   npm run trade        # 实盘模式
- *   npm run paper        # 模拟模式
- *   npm run backtest     # 回测模式
+ * Web3 Quant Trader v2.0.0 - Main Entry Point
  */
 
 async function main(): Promise<void> {
@@ -25,7 +28,7 @@ async function main(): Promise<void> {
   const logger = initLogger(config.logging.level, config.logging.file, config.logging.console);
 
   logger.info('╔══════════════════════════════════════════════════╗');
-  logger.info('║       Web3 Quant Trader v1.0.0                  ║');
+  logger.info('║       Web3 Quant Trader v2.0.0                  ║');
   logger.info('║       Automated Cryptocurrency Trading Bot      ║');
   logger.info('╚══════════════════════════════════════════════════╝');
   logger.info('');
@@ -47,8 +50,69 @@ async function main(): Promise<void> {
   await initDatabase();
   logger.info('Database initialized');
 
-  // 创建交易引擎
-  const engine = new TradingEngine();
+  // ---- v2: Initialize core modules ----
+
+  // DI Container
+  const container = new Container();
+
+  // Event Bus
+  const eventBus = new EventBus();
+  container.register(TOKENS.EventBus, () => eventBus);
+
+  // Strategy Registry - register all built-in + v2 strategies
+  const strategyRegistry = new StrategyRegistry();
+  container.register(TOKENS.StrategyRegistry, () => strategyRegistry);
+
+  // Register v2 strategies (new in v2.0.0)
+  strategyRegistry.register('cross_chain_arb', () => new CrossChainArbStrategy());
+  strategyRegistry.register('ml_ensemble', () => new MLStrategy());
+  strategyRegistry.register('sentiment', () => new SentimentStrategy());
+  strategyRegistry.register('whale_tracker', () => new WhaleStrategy());
+
+  logger.info(`v2 strategies registered: ${strategyRegistry.list().join(', ')}`);
+
+  // Exchange Registry
+  const exchangeRegistry = new ExchangeRegistry();
+  container.register(TOKENS.ExchangeRegistry, () => exchangeRegistry);
+
+  // Notification Registry - register all channels
+  const notificationRegistry = new NotificationRegistry();
+  notificationRegistry.register(new TelegramChannel());
+  notificationRegistry.register(new DiscordChannel());
+  notificationRegistry.register(new SlackChannel());
+  notificationRegistry.register(new WebhookChannel());
+
+  const configuredChannels = notificationRegistry.getChannels().filter(c => c.isConfigured());
+  if (configuredChannels.length > 0) {
+    logger.info(`Notification channels: ${configuredChannels.map(c => c.name).join(', ')}`);
+  }
+
+  // Wire EventBus -> NotificationRegistry for trade events
+  eventBus.on('trade:executed', (payload: any) => {
+    notificationRegistry.notify({
+      type: 'trade',
+      title: `${payload.side} ${payload.pair}`,
+      body: `Price: $${payload.price?.toFixed(4)} | Amount: ${payload.amount?.toFixed(6)} | Value: $${payload.valueUSD?.toFixed(2)} | Strategy: ${payload.strategy}`,
+      severity: 'info',
+      metadata: payload,
+    }).catch(() => { /* logged inside registry */ });
+  });
+
+  eventBus.on('risk:alert', (payload: any) => {
+    notificationRegistry.notify({
+      type: 'alert',
+      title: `Risk Alert: ${payload.type}`,
+      body: payload.message,
+      severity: 'warning',
+      metadata: payload,
+    }).catch(() => { /* logged inside registry */ });
+  });
+
+  // ---- Create trading engine with v2 deps ----
+  const engine = new TradingEngine({ eventBus, strategyRegistry });
+
+  // Store engine in container
+  container.register(TOKENS.Config, () => config);
 
   // 创建Dashboard
   const dashboard = new Dashboard(engine);
@@ -77,10 +141,12 @@ async function main(): Promise<void> {
   process.on('SIGTERM', () => shutdown('SIGTERM'));
   process.on('uncaughtException', (err) => {
     logger.error(`Uncaught exception: ${err.stack || err}`);
+    eventBus.emitSync('system:error', { source: 'uncaughtException', message: String(err) });
     shutdown('uncaughtException').finally(() => process.exit(1));
   });
   process.on('unhandledRejection', (reason) => {
     logger.error(`Unhandled rejection: ${reason}`);
+    eventBus.emitSync('system:error', { source: 'unhandledRejection', message: String(reason) });
   });
 
   // 启动Dashboard
@@ -93,6 +159,7 @@ async function main(): Promise<void> {
   logger.info(`Mode: ${config.mode.toUpperCase()}`);
   logger.info(`Dashboard: http://localhost:${config.dashboard.port}`);
   logger.info(`Active pairs: ${config.tradingPairs.filter(p => p.enabled).map(p => p.name).join(', ')}`);
+  logger.info(`Strategies available: ${strategyRegistry.list().join(', ')}`);
   logger.info('');
   logger.info('Bot is running. Press Ctrl+C to stop.');
 }

@@ -9,26 +9,40 @@
     "dev": "ts-node src/index.ts",
     "trade": "ts-node src/index.ts --mode=live",
     "backtest": "ts-node src/index.ts --mode=backtest",
-    "paper": "ts-node src/index.ts --mode=paper"
+    "paper": "ts-node src/index.ts --mode=paper",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:coverage": "vitest run --coverage",
+    "lint": "eslint src/ --ext .ts",
+    "format": "prettier --write \"src/**/*.ts\"",
+    "dashboard:dev": "cd dashboard && npm run dev",
+    "dashboard:build": "cd dashboard && npm run build"
   },
   "dependencies": {
+    "axios": "^1.7.2",
+    "bignumber.js": "^9.1.2",
+    "dotenv": "^16.4.5",
     "ethers": "^6.13.1",
-    "sql.js": "^1.10.3",
     "express": "^4.19.2",
+    "node-cron": "^3.0.3",
+    "sql.js": "^1.10.3",
+    "winston": "^3.13.0",
     "ws": "^8.17.1",
     "yaml": "^2.4.5",
-    "dotenv": "^16.4.5",
-    "node-cron": "^3.0.3",
-    "axios": "^1.7.2",
-    "winston": "^3.13.0",
-    "bignumber.js": "^9.1.2"
+    "zod": "^4.3.6"
   },
   "devDependencies": {
-    "typescript": "^5.5.3",
-    "@types/node": "^20.14.10",
     "@types/express": "^4.17.21",
-    "@types/ws": "^8.5.10",
+    "@types/node": "^20.14.10",
     "@types/node-cron": "^3.0.11",
-    "ts-node": "^10.9.2"
+    "@types/ws": "^8.5.10",
+    "@typescript-eslint/eslint-plugin": "^7.18.0",
+    "@typescript-eslint/parser": "^7.18.0",
+    "@vitest/coverage-v8": "^4.1.2",
+    "eslint": "^8.57.1",
+    "prettier": "^3.8.1",
+    "ts-node": "^10.9.2",
+    "typescript": "^5.5.3",
+    "vitest": "^4.1.2"
   }
 }

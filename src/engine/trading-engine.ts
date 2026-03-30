@@ -15,6 +15,14 @@ import { RiskManager } from './risk-manager';
 import { PortfolioManager } from '../portfolio/portfolio-manager';
 import { Notifier } from '../notifications/notifier';
 import { getCandles, getOpenPositions, insertSignal, insertSnapshot, upsertPosition } from '../data/database';
+import { EventBus } from '../core/event-bus';
+import { Events } from '../core/events';
+import { StrategyRegistry } from '../strategies/registry';
+
+export interface TradingEngineDeps {
+  eventBus?: EventBus;
+  strategyRegistry?: StrategyRegistry;
+}
 
 /**
  * 交易引擎核心 - 协调策略、价格、订单、风控等所有组件
@@ -41,7 +49,14 @@ export class TradingEngine {
   private lastSignals: Map<string, TradeSignal> = new Map();
   private startTime: number = 0;
 
-  constructor() {
+  // v2 modules (optional, backward-compatible)
+  private eventBus?: EventBus;
+  private strategyRegistry?: StrategyRegistry;
+
+  constructor(deps?: TradingEngineDeps) {
+    this.eventBus = deps?.eventBus;
+    this.strategyRegistry = deps?.strategyRegistry;
+
     this.candleCollector = new CandleCollector();
     this.priceFeed = new PriceFeed(this.candleCollector);
     this.riskManager = new RiskManager();
@@ -53,14 +68,42 @@ export class TradingEngine {
   }
 
   private initStrategies(): void {
-    this.strategies.set('ma_crossover', new MACrossoverStrategy());
-    this.strategies.set('rsi', new RSIStrategy());
-    this.strategies.set('macd', new MACDStrategy());
-    this.strategies.set('bollinger', new BollingerStrategy());
-    this.strategies.set('grid', new GridStrategy());
-    this.strategies.set('combined', new CombinedStrategy());
-
-    this.logger.info(`Strategies initialized: ${Array.from(this.strategies.keys()).join(', ')}`);
+    // If a StrategyRegistry is provided, register built-in strategies into it
+    // and use it as the source of truth
+    if (this.strategyRegistry) {
+      // Register built-in strategies if not already registered
+      const builtins: [string, () => BaseStrategy][] = [
+        ['ma_crossover', () => new MACrossoverStrategy()],
+        ['rsi', () => new RSIStrategy()],
+        ['macd', () => new MACDStrategy()],
+        ['bollinger', () => new BollingerStrategy()],
+        ['grid', () => new GridStrategy()],
+        ['combined', () => new CombinedStrategy()],
+      ];
+      for (const [name, factory] of builtins) {
+        if (!this.strategyRegistry.has(name)) {
+          this.strategyRegistry.register(name, factory);
+        }
+      }
+      // Populate the local map from registry for strategies used by config
+      const config = getConfig();
+      const usedStrategies = new Set(config.tradingPairs.filter(p => p.enabled).map(p => p.strategy));
+      for (const name of usedStrategies) {
+        if (this.strategyRegistry.has(name)) {
+          this.strategies.set(name, this.strategyRegistry.get(name));
+        }
+      }
+      this.logger.info(`Strategies initialized via registry: ${Array.from(this.strategies.keys()).join(', ')}`);
+    } else {
+      // Legacy: hardcoded strategy map
+      this.strategies.set('ma_crossover', new MACrossoverStrategy());
+      this.strategies.set('rsi', new RSIStrategy());
+      this.strategies.set('macd', new MACDStrategy());
+      this.strategies.set('bollinger', new BollingerStrategy());
+      this.strategies.set('grid', new GridStrategy());
+      this.strategies.set('combined', new CombinedStrategy());
+      this.logger.info(`Strategies initialized: ${Array.from(this.strategies.keys()).join(', ')}`);
+    }
   }
 
   /**
@@ -119,6 +162,13 @@ export class TradingEngine {
     await this.notifier.sendStartup(config.mode, config.tradingPairs.filter(p => p.enabled).map(p => p.name));
 
     this.logger.info('Trading engine started successfully!');
+
+    // Emit engine started event
+    this.eventBus?.emitSync(Events.ENGINE_STARTED, {
+      mode: config.mode,
+      pairs: config.tradingPairs.filter(p => p.enabled).map(p => p.name),
+      timestamp: Date.now(),
+    });
 
     // 立即执行一次分析
     this.mainLoopRunning = true;
@@ -187,6 +237,9 @@ export class TradingEngine {
     await this.takeSnapshot();
     await this.notifier.sendShutdown();
 
+    // Emit engine stopped event
+    this.eventBus?.emitSync(Events.ENGINE_STOPPED, { timestamp: Date.now() });
+
     this.logger.info('Trading engine stopped.');
   }
 
@@ -198,13 +251,14 @@ export class TradingEngine {
 
     const config = getConfig();
 
-    for (const pairConfig of config.tradingPairs) {
-      if (!pairConfig.enabled) continue;
+    const enabledPairs = config.tradingPairs.filter(p => p.enabled);
+    const results = await Promise.allSettled(
+      enabledPairs.map(pairConfig => this.analyzePair(pairConfig))
+    );
 
-      try {
-        await this.analyzePair(pairConfig);
-      } catch (err) {
-        this.logger.error(`Error analyzing ${pairConfig.name}: ${err}`);
+    for (let i = 0; i < results.length; i++) {
+      if (results[i].status === 'rejected') {
+        this.logger.error(`Error analyzing ${enabledPairs[i].name}: ${(results[i] as PromiseRejectedResult).reason}`);
       }
     }
   }
@@ -250,6 +304,16 @@ export class TradingEngine {
       metadata: signal.metadata,
     });
 
+    // Emit signal event
+    this.eventBus?.emitSync(Events.SIGNAL_GENERATED, {
+      pair: signal.pair,
+      signal: signal.signal,
+      strength: signal.strength,
+      strategy: signal.strategy,
+      price: signal.price,
+      reason: signal.reason,
+    });
+
     // 信号过滤: 只处理 BUY 和 SELL
     if (signal.signal === 'HOLD') {
       this.logger.debug(`[ANALYSIS] ${pairConfig.name}: HOLD - ${signal.reason.substring(0, 120)}`);
@@ -292,19 +356,29 @@ export class TradingEngine {
     if (signal.signal === 'BUY') {
       trade = await this.orderManager.executeBuy(orderRequest);
     } else {
-      // 卖出时检查是否有持仓
+      // 卖出时检查是否有持仓，有则平仓，无则开空（SHORT）
       const position = getOpenPositions().find(p => p.pair === pairConfig.name);
-      if (!position) {
-        this.logger.debug(`No position to sell for ${pairConfig.name}`);
-        return;
+      if (position) {
+        orderRequest.amount = position.amount;
       }
-      orderRequest.amount = position.amount;
       trade = await this.orderManager.executeSell(orderRequest);
     }
 
     if (trade) {
       this.logger.info(`[TRADE] ${trade.side} ${trade.amount.toFixed(6)} ${pairConfig.name} @ $${trade.price.toFixed(2)} = $${trade.valueUSD.toFixed(2)}`);
       await this.notifier.sendTradeNotification(trade);
+
+      // Emit trade executed event
+      this.eventBus?.emitSync(Events.TRADE_EXECUTED, {
+        id: trade.id,
+        pair: trade.pair,
+        side: trade.side,
+        price: trade.price,
+        amount: trade.amount,
+        valueUSD: trade.valueUSD,
+        strategy: trade.strategy,
+        txHash: trade.txHash,
+      });
     }
   }
 
@@ -335,6 +409,13 @@ export class TradingEngine {
 
       if (riskResult.action === 'CLOSE') {
         this.logger.warn(`[RISK] Closing position ${position.pair}: ${riskResult.reason}`);
+
+        // Emit risk alert event
+        this.eventBus?.emitSync(Events.RISK_ALERT, {
+          type: 'stop_loss' as const,
+          pair: position.pair,
+          message: riskResult.reason,
+        });
 
         const pairConfig = getConfig().tradingPairs.find(p => p.name === position.pair);
         if (!pairConfig) continue;
@@ -432,4 +513,7 @@ export class TradingEngine {
   getLastSignals(): Map<string, TradeSignal> { return this.lastSignals; }
   getUptime(): number { return Date.now() - this.startTime; }
   isActive(): boolean { return this.isRunning; }
+  getEventBus(): EventBus | undefined { return this.eventBus; }
+  getStrategyRegistry(): StrategyRegistry | undefined { return this.strategyRegistry; }
+  getStrategies(): Map<string, BaseStrategy> { return this.strategies; }
 }

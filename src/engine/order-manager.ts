@@ -14,7 +14,6 @@ export class OrderManager {
   private priceFeed: PriceFeed;
   private riskManager: RiskManager;
   private logger = getLogger();
-  private pendingOrders: Map<string, Trade> = new Map();
 
   constructor(priceFeed: PriceFeed, riskManager: RiskManager) {
     this.priceFeed = priceFeed;
@@ -271,6 +270,31 @@ export class OrderManager {
         };
         upsertPosition(position);
       }
+    } else if (trade.side === 'SELL' && !existingPosition) {
+      // Open SHORT position (CEX or margin-enabled exchanges)
+      const stopLoss = this.riskManager.calculateStopLoss(trade.price, 'SHORT');
+      const takeProfit = this.riskManager.calculateTakeProfit(trade.price, 'SHORT');
+
+      const position: Position = {
+        id: this.generateTradeId(),
+        pair: trade.pair,
+        network: trade.network,
+        side: 'SHORT',
+        entryPrice: trade.price,
+        currentPrice: trade.price,
+        amount: trade.amount,
+        valueUSD: trade.valueUSD,
+        unrealizedPnl: 0,
+        unrealizedPnlPercent: 0,
+        stopLoss,
+        takeProfit,
+        trailingStop: stopLoss,
+        highestPrice: trade.price,
+        openedAt: trade.timestamp,
+        strategy: trade.strategy,
+      };
+      upsertPosition(position);
+      this.logger.info(`Short position opened: ${trade.pair} @ $${trade.price.toFixed(2)}, SL: $${stopLoss.toFixed(2)}, TP: $${takeProfit.toFixed(2)}`);
     }
   }
 

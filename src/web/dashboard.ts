@@ -5,6 +5,8 @@ import { getLogger } from '../utils/logger';
 import { getConfig } from '../config';
 import { TradingEngine } from '../engine/trading-engine';
 import { getRecentTrades, getOpenPositions, getRecentSignals, getSnapshots, getDailyStats, getCandles } from '../data/database';
+import { BacktestEngine } from '../backtest';
+import { Events } from '../core/events';
 
 /**
  * 内嵌 Web Dashboard - 实时监控面板
@@ -46,6 +48,14 @@ export class Dashboard {
 
     // Broadcast updates periodically
     this.broadcastTimer = setInterval(() => this.broadcast(), config.dashboard.refreshInterval * 1000);
+
+    // Wire EventBus to WebSocket for real-time push
+    const eventBus = this.engine.getEventBus();
+    if (eventBus) {
+      eventBus.on(Events.TRADE_EXECUTED, () => this.broadcast());
+      eventBus.on(Events.SIGNAL_GENERATED, () => this.broadcast());
+      eventBus.on(Events.RISK_ALERT, () => this.broadcast());
+    }
 
     this.server.listen(port, () => {
       this.logger.info(`Dashboard running at http://localhost:${port}`);
@@ -112,6 +122,86 @@ export class Dashboard {
     this.app.get('/api/candles/:pair/:interval', (req, res) => {
       const candles = getCandles(req.params.pair, req.params.interval, 500);
       res.json(candles);
+    });
+
+    // v2: Strategy management endpoints
+    this.app.get('/api/strategies', (_, res) => {
+      const registry = this.engine.getStrategyRegistry();
+      if (registry) {
+        res.json({
+          available: registry.list(),
+          active: Array.from(this.engine.getStrategies().keys()),
+        });
+      } else {
+        res.json({
+          available: Array.from(this.engine.getStrategies().keys()),
+          active: Array.from(this.engine.getStrategies().keys()),
+        });
+      }
+    });
+
+    // v2: Config endpoint
+    this.app.get('/api/config', (_, res) => {
+      const cfg = getConfig();
+      // Return a safe subset of config (no secrets)
+      res.json({
+        mode: cfg.mode,
+        tradingPairs: cfg.tradingPairs.map(p => ({
+          name: p.name, enabled: p.enabled, strategy: p.strategy,
+          network: p.network, dex: p.dex,
+          minTradeAmount: p.minTradeAmount, maxTradeAmount: p.maxTradeAmount,
+        })),
+        riskManagement: cfg.riskManagement,
+        strategies: cfg.strategies,
+        dataCollection: cfg.dataCollection,
+        dashboard: cfg.dashboard,
+      });
+    });
+
+    // v2: Backtest endpoint
+    this.app.use(express.json());
+    this.app.post('/api/backtest', async (req, res) => {
+      try {
+        const { pair, strategy: strategyName, days = 30, initialCapital = 10000 } = req.body;
+
+        if (!pair || !strategyName) {
+          return res.status(400).json({ error: 'pair and strategy are required' });
+        }
+
+        // Get strategy instance
+        const registry = this.engine.getStrategyRegistry();
+        const strategies = this.engine.getStrategies();
+        const strategy = registry?.has(strategyName) ? registry.get(strategyName) : strategies.get(strategyName);
+
+        if (!strategy) {
+          return res.status(400).json({ error: `Unknown strategy: ${strategyName}` });
+        }
+
+        // Load candle data
+        const candles = getCandles(pair, '15m', days * 96); // ~96 candles per day for 15m
+        if (candles.length < strategy.getMinCandlesRequired()) {
+          return res.status(400).json({ error: `Insufficient candle data: ${candles.length} (need ${strategy.getMinCandlesRequired()})` });
+        }
+
+        const candleMap = new Map([[pair, candles]]);
+        const backtestEngine = new BacktestEngine();
+        const result = await backtestEngine.run(candleMap, strategy, {
+          startDate: candles[0].timestamp,
+          endDate: candles[candles.length - 1].timestamp,
+          initialCapital,
+          pairs: [pair],
+          strategy: strategyName,
+        });
+
+        res.json({
+          metrics: result.metrics,
+          trades: result.trades.length,
+          equityCurve: result.equityCurve,
+        });
+      } catch (err) {
+        this.logger.error(`Backtest API error: ${err}`);
+        res.status(500).json({ error: String(err) });
+      }
     });
 
     // Main page
