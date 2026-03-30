@@ -1,0 +1,418 @@
+import express from 'express';
+import http from 'http';
+import { WebSocketServer, WebSocket } from 'ws';
+import { getLogger } from '../utils/logger';
+import { getConfig } from '../config';
+import { TradingEngine } from '../engine/trading-engine';
+import { getRecentTrades, getOpenPositions, getRecentSignals, getSnapshots, getDailyStats, getCandles } from '../data/database';
+
+/**
+ * 内嵌 Web Dashboard - 实时监控面板
+ */
+export class Dashboard {
+  private app = express();
+  private server: http.Server | null = null;
+  private wss: WebSocketServer | null = null;
+  private engine: TradingEngine;
+  private logger = getLogger();
+  private wsClients: Set<WebSocket> = new Set();
+  private broadcastTimer: NodeJS.Timeout | null = null;
+
+  constructor(engine: TradingEngine) {
+    this.engine = engine;
+    this.setupRoutes();
+  }
+
+  async start(): Promise<void> {
+    const config = getConfig();
+    if (!config.dashboard.enabled) return;
+
+    const port = config.dashboard.port || parseInt(process.env.DASHBOARD_PORT || '3088');
+
+    this.server = http.createServer(this.app);
+    this.wss = new WebSocketServer({ server: this.server });
+
+    this.wss.on('connection', (ws) => {
+      this.wsClients.add(ws);
+      this.logger.debug(`Dashboard client connected (total: ${this.wsClients.size})`);
+
+      ws.on('close', () => {
+        this.wsClients.delete(ws);
+      });
+
+      // Send initial data
+      this.sendFullState(ws);
+    });
+
+    // Broadcast updates periodically
+    this.broadcastTimer = setInterval(() => this.broadcast(), config.dashboard.refreshInterval * 1000);
+
+    this.server.listen(port, () => {
+      this.logger.info(`Dashboard running at http://localhost:${port}`);
+    });
+  }
+
+  stop(): void {
+    if (this.broadcastTimer) clearInterval(this.broadcastTimer);
+    for (const ws of this.wsClients) ws.close();
+    this.wss?.close();
+    this.server?.close();
+  }
+
+  private setupRoutes(): void {
+    // Simple password auth middleware
+    const password = process.env.DASHBOARD_PASSWORD;
+    if (password) {
+      this.app.use((req, res, next) => {
+        const auth = req.query.key || req.headers['x-api-key'];
+        if (auth !== password) {
+          // Allow static page access but check cookie
+          const cookie = req.headers.cookie || '';
+          if (cookie.includes(`auth=${password}`)) {
+            return next();
+          }
+          // Check if this is the login attempt
+          if (req.query.key === password) {
+            res.setHeader('Set-Cookie', `auth=${password}; Path=/; HttpOnly; SameSite=Strict`);
+            return next();
+          }
+          if (req.path.startsWith('/api/')) {
+            return res.status(401).json({ error: 'Unauthorized. Pass ?key=PASSWORD or x-api-key header.' });
+          }
+        }
+        next();
+      });
+    }
+
+    // API
+    this.app.get('/api/status', (_, res) => {
+      res.json(this.getStatus());
+    });
+
+    this.app.get('/api/trades', (_, res) => {
+      res.json(getRecentTrades(200));
+    });
+
+    this.app.get('/api/positions', (_, res) => {
+      res.json(getOpenPositions());
+    });
+
+    this.app.get('/api/signals', (_, res) => {
+      res.json(getRecentSignals(200));
+    });
+
+    this.app.get('/api/snapshots', (_, res) => {
+      res.json(getSnapshots(500));
+    });
+
+    this.app.get('/api/daily-stats', (_, res) => {
+      res.json(getDailyStats(90));
+    });
+
+    this.app.get('/api/candles/:pair/:interval', (req, res) => {
+      const candles = getCandles(req.params.pair, req.params.interval, 500);
+      res.json(candles);
+    });
+
+    // Main page
+    this.app.get('/', (_, res) => {
+      res.setHeader('Content-Type', 'text/html');
+      res.send(DASHBOARD_HTML);
+    });
+  }
+
+  private getStatus(): any {
+    const prices: Record<string, number> = {};
+    for (const [pair, price] of this.engine.getPriceFeed().getAllPrices()) {
+      prices[pair] = price;
+    }
+
+    const signals: Record<string, any> = {};
+    for (const [pair, signal] of this.engine.getLastSignals()) {
+      signals[pair] = signal;
+    }
+
+    return {
+      running: this.engine.isActive(),
+      mode: getConfig().mode,
+      uptime: this.engine.getUptime(),
+      prices,
+      signals,
+      positions: getOpenPositions(),
+      recentTrades: getRecentTrades(20),
+      snapshot: this.engine.getPortfolioManager().getLatestSnapshot(),
+    };
+  }
+
+  private sendFullState(ws: WebSocket): void {
+    try {
+      ws.send(JSON.stringify({ type: 'full', data: this.getStatus() }));
+    } catch { /* client disconnected */ }
+  }
+
+  private broadcast(): void {
+    const data = JSON.stringify({ type: 'update', data: this.getStatus() });
+    for (const ws of this.wsClients) {
+      try {
+        if (ws.readyState === WebSocket.OPEN) ws.send(data);
+      } catch { this.wsClients.delete(ws); }
+    }
+  }
+}
+
+// ---- Embedded HTML Dashboard ----
+const DASHBOARD_HTML = `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Web3 Quant Trader Dashboard</title>
+<style>
+  :root {
+    --bg: #0d1117; --bg2: #161b22; --bg3: #21262d; --border: #30363d;
+    --text: #e6edf3; --text2: #8b949e; --green: #3fb950; --red: #f85149;
+    --blue: #58a6ff; --yellow: #d29922; --purple: #bc8cff; --cyan: #39d2c0;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { font-family: 'SF Mono', 'Cascadia Code', 'Consolas', monospace; background: var(--bg); color: var(--text); font-size: 13px; }
+  .header { background: var(--bg2); border-bottom: 1px solid var(--border); padding: 12px 20px; display: flex; align-items: center; justify-content: space-between; }
+  .header h1 { font-size: 16px; color: var(--cyan); }
+  .header .status { display: flex; align-items: center; gap: 12px; }
+  .badge { padding: 3px 10px; border-radius: 12px; font-size: 11px; font-weight: 600; }
+  .badge.live { background: rgba(248,81,73,.2); color: var(--red); border: 1px solid var(--red); }
+  .badge.paper { background: rgba(210,153,34,.2); color: var(--yellow); border: 1px solid var(--yellow); }
+  .badge.running { background: rgba(63,185,80,.2); color: var(--green); }
+  .badge.stopped { background: rgba(248,81,73,.2); color: var(--red); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+  .dot.green { background: var(--green); box-shadow: 0 0 6px var(--green); }
+  .dot.red { background: var(--red); }
+  .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; padding: 16px; }
+  .card { background: var(--bg2); border: 1px solid var(--border); border-radius: 8px; padding: 16px; }
+  .card h3 { font-size: 11px; color: var(--text2); text-transform: uppercase; letter-spacing: 1px; margin-bottom: 8px; }
+  .card .value { font-size: 24px; font-weight: 700; }
+  .card .sub { font-size: 12px; color: var(--text2); margin-top: 4px; }
+  .positive { color: var(--green); }
+  .negative { color: var(--red); }
+  .neutral { color: var(--text2); }
+  .main { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; padding: 0 16px 16px; }
+  .full-width { grid-column: 1 / -1; }
+  .table-wrap { overflow-x: auto; max-height: 400px; overflow-y: auto; }
+  table { width: 100%; border-collapse: collapse; }
+  th { font-size: 10px; color: var(--text2); text-transform: uppercase; letter-spacing: 1px; padding: 8px 12px; border-bottom: 1px solid var(--border); text-align: left; position: sticky; top: 0; background: var(--bg2); }
+  td { padding: 8px 12px; border-bottom: 1px solid var(--border); font-size: 12px; }
+  tr:hover { background: var(--bg3); }
+  .signal-buy { color: var(--green); font-weight: 600; }
+  .signal-sell { color: var(--red); font-weight: 600; }
+  .signal-hold { color: var(--text2); }
+  .strength-bar { width: 60px; height: 6px; background: var(--bg3); border-radius: 3px; overflow: hidden; display: inline-block; vertical-align: middle; margin-left: 6px; }
+  .strength-fill { height: 100%; border-radius: 3px; }
+  .prices-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 8px; }
+  .price-item { background: var(--bg3); border-radius: 6px; padding: 12px; display: flex; justify-content: space-between; align-items: center; }
+  .price-item .pair { font-weight: 600; color: var(--blue); }
+  .price-item .price { font-size: 16px; font-weight: 700; }
+  canvas { width: 100% !important; height: 200px !important; }
+  .chart-container { position: relative; height: 200px; }
+  @media (max-width: 1200px) { .grid { grid-template-columns: repeat(2, 1fr); } .main { grid-template-columns: 1fr; } }
+  @media (max-width: 600px) { .grid { grid-template-columns: 1fr; } }
+  .log-entry { padding: 4px 0; border-bottom: 1px solid rgba(48,54,61,0.5); font-size: 11px; }
+  .log-time { color: var(--text2); margin-right: 8px; }
+  .log-content { max-height: 300px; overflow-y: auto; }
+</style>
+</head>
+<body>
+<div class="header">
+  <h1>⚡ Web3 Quant Trader</h1>
+  <div class="status">
+    <span id="uptime" class="badge" style="color:var(--text2)">--:--:--</span>
+    <span id="modeBadge" class="badge paper">PAPER</span>
+    <span id="statusBadge" class="badge running"><span class="dot green"></span> Running</span>
+  </div>
+</div>
+
+<div class="grid">
+  <div class="card">
+    <h3>Total Value</h3>
+    <div class="value" id="totalValue">$0.00</div>
+    <div class="sub" id="totalPnl">--</div>
+  </div>
+  <div class="card">
+    <h3>Daily P&L</h3>
+    <div class="value" id="dailyPnl">$0.00</div>
+    <div class="sub" id="dailyPnlPct">--</div>
+  </div>
+  <div class="card">
+    <h3>Win Rate / Trades</h3>
+    <div class="value" id="winRate">0%</div>
+    <div class="sub" id="totalTrades">0 trades</div>
+  </div>
+  <div class="card">
+    <h3>Max Drawdown</h3>
+    <div class="value negative" id="maxDrawdown">0%</div>
+    <div class="sub" id="sharpe">Sharpe: --</div>
+  </div>
+</div>
+
+<div class="main">
+  <div class="card">
+    <h3>Live Prices & Signals</h3>
+    <div class="prices-grid" id="pricesGrid"></div>
+  </div>
+
+  <div class="card">
+    <h3>Open Positions</h3>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Pair</th><th>Side</th><th>Entry</th><th>Current</th><th>Amount</th><th>P&L</th><th>Strategy</th></tr></thead>
+        <tbody id="positionsBody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="card full-width">
+    <h3>Recent Trades</h3>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Time</th><th>Pair</th><th>Side</th><th>Price</th><th>Amount</th><th>Value</th><th>Strategy</th><th>Status</th></tr></thead>
+        <tbody id="tradesBody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="card full-width">
+    <h3>Latest Signals</h3>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Time</th><th>Pair</th><th>Strategy</th><th>Signal</th><th>Strength</th><th>Price</th><th>Reason</th></tr></thead>
+        <tbody id="signalsBody"></tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+let ws;
+
+function connect() {
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  ws = new WebSocket(proto + '//' + location.host);
+  ws.onmessage = e => {
+    try { const msg = JSON.parse(e.data); update(msg.data); } catch(e) {}
+  };
+  ws.onclose = () => setTimeout(connect, 3000);
+  ws.onerror = () => ws.close();
+}
+
+function update(d) {
+  if (!d) return;
+
+  // Mode and status
+  const mode = (d.mode || 'paper').toUpperCase();
+  $('modeBadge').textContent = mode;
+  $('modeBadge').className = 'badge ' + (mode === 'LIVE' ? 'live' : 'paper');
+  $('statusBadge').innerHTML = d.running
+    ? '<span class="dot green"></span> Running'
+    : '<span class="dot red"></span> Stopped';
+  $('statusBadge').className = 'badge ' + (d.running ? 'running' : 'stopped');
+
+  // Uptime
+  if (d.uptime) {
+    const s = Math.floor(d.uptime / 1000);
+    const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+    $('uptime').textContent = [h,m,sec].map(v => String(v).padStart(2,'0')).join(':');
+  }
+
+  // Snapshot
+  const snap = d.snapshot;
+  if (snap) {
+    $('totalValue').textContent = '$' + fmt(snap.totalValueUSD);
+    const tp = snap.totalPnl || 0;
+    $('totalPnl').textContent = (tp >= 0 ? '+' : '') + '$' + fmt(tp) + ' (' + fmt(snap.totalPnlPercent) + '%)';
+    $('totalPnl').className = 'sub ' + (tp >= 0 ? 'positive' : 'negative');
+    $('dailyPnl').textContent = (snap.dailyPnl >= 0 ? '+$' : '-$') + fmt(Math.abs(snap.dailyPnl));
+    $('dailyPnl').className = 'value ' + (snap.dailyPnl >= 0 ? 'positive' : 'negative');
+    $('dailyPnlPct').textContent = fmt(snap.dailyPnlPercent) + '% today';
+    $('winRate').textContent = fmt(snap.winRate) + '%';
+    $('totalTrades').textContent = snap.totalTrades + ' trades';
+    $('maxDrawdown').textContent = fmt(snap.maxDrawdown) + '%';
+    $('sharpe').textContent = 'Sharpe: ' + fmt(snap.sharpeRatio);
+  }
+
+  // Prices & Signals
+  if (d.prices) {
+    let html = '';
+    for (const [pair, price] of Object.entries(d.prices)) {
+      const sig = d.signals && d.signals[pair];
+      const sigClass = sig ? (sig.signal === 'BUY' ? 'signal-buy' : sig.signal === 'SELL' ? 'signal-sell' : 'signal-hold') : 'signal-hold';
+      const sigText = sig ? sig.signal : 'WAIT';
+      const strength = sig ? sig.strength : 0;
+      html += '<div class="price-item"><div><div class="pair">' + pair + '</div><span class="' + sigClass + '">' + sigText + '</span>'
+        + '<div class="strength-bar"><div class="strength-fill" style="width:' + (strength*100) + '%;background:' + (sigText==='BUY'?'var(--green)':sigText==='SELL'?'var(--red)':'var(--text2)') + '"></div></div>'
+        + '</div><div class="price">$' + Number(price).toFixed(2) + '</div></div>';
+    }
+    $('pricesGrid').innerHTML = html || '<div style="color:var(--text2)">Waiting for price data...</div>';
+  }
+
+  // Positions
+  if (d.positions) {
+    let html = '';
+    for (const p of d.positions) {
+      const pnlClass = p.unrealizedPnl >= 0 ? 'positive' : 'negative';
+      html += '<tr><td style="color:var(--blue)">' + p.pair + '</td><td class="positive">' + p.side + '</td>'
+        + '<td>$' + fmt(p.entryPrice) + '</td><td>$' + fmt(p.currentPrice) + '</td>'
+        + '<td>' + Number(p.amount).toFixed(4) + '</td>'
+        + '<td class="' + pnlClass + '">' + (p.unrealizedPnl>=0?'+':'') + '$' + fmt(p.unrealizedPnl) + ' (' + fmt(p.unrealizedPnlPercent) + '%)</td>'
+        + '<td>' + p.strategy + '</td></tr>';
+    }
+    $('positionsBody').innerHTML = html || '<tr><td colspan="7" style="color:var(--text2);text-align:center">No open positions</td></tr>';
+  }
+
+  // Recent Trades
+  if (d.recentTrades) {
+    let html = '';
+    for (const t of d.recentTrades.slice(0, 30)) {
+      const sideClass = t.side === 'BUY' ? 'signal-buy' : 'signal-sell';
+      const statusColor = t.status === 'confirmed' ? 'var(--green)' : t.status === 'failed' ? 'var(--red)' : 'var(--yellow)';
+      html += '<tr><td>' + timeAgo(t.timestamp) + '</td><td style="color:var(--blue)">' + t.pair + '</td>'
+        + '<td class="' + sideClass + '">' + t.side + '</td>'
+        + '<td>$' + fmt(t.price) + '</td><td>' + Number(t.amount).toFixed(4) + '</td>'
+        + '<td>$' + fmt(t.valueUSD) + '</td><td>' + t.strategy + '</td>'
+        + '<td style="color:' + statusColor + '">' + t.status + '</td></tr>';
+    }
+    $('tradesBody').innerHTML = html || '<tr><td colspan="8" style="color:var(--text2);text-align:center">No trades yet</td></tr>';
+  }
+
+  // Signals (fetch separately)
+  fetchSignals();
+}
+
+async function fetchSignals() {
+  try {
+    const resp = await fetch('/api/signals');
+    const signals = await resp.json();
+    let html = '';
+    for (const s of signals.slice(0, 30)) {
+      const sigClass = s.signal === 'BUY' ? 'signal-buy' : s.signal === 'SELL' ? 'signal-sell' : 'signal-hold';
+      html += '<tr><td>' + timeAgo(s.timestamp) + '</td><td style="color:var(--blue)">' + s.pair + '</td>'
+        + '<td>' + s.strategy + '</td><td class="' + sigClass + '">' + s.signal + '</td>'
+        + '<td>' + (s.strength * 100).toFixed(0) + '%</td>'
+        + '<td>$' + Number(s.price).toFixed(2) + '</td>'
+        + '<td style="max-width:400px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + s.reason + '</td></tr>';
+    }
+    $('signalsBody').innerHTML = html || '<tr><td colspan="7" style="color:var(--text2);text-align:center">No signals yet</td></tr>';
+  } catch {}
+}
+
+function fmt(n) { return Number(n || 0).toFixed(2); }
+function timeAgo(ts) {
+  const diff = Date.now() - ts;
+  if (diff < 60000) return Math.floor(diff/1000) + 's ago';
+  if (diff < 3600000) return Math.floor(diff/60000) + 'm ago';
+  if (diff < 86400000) return Math.floor(diff/3600000) + 'h ago';
+  return new Date(ts).toLocaleDateString();
+}
+
+connect();
+</script>
+</body>
+</html>`;
