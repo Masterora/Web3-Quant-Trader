@@ -219,6 +219,55 @@ export class CandleCollector {
   }
 
   /**
+   * Receive a kline (candlestick) directly from an exchange WebSocket stream.
+   * If the candle is closed (isClosed=true), insert it directly into the database
+   * as a completed candle. This is more accurate than locally-constructed candles
+   * from individual price ticks.
+   */
+  onExchangeKline(
+    pair: string,
+    interval: string,
+    candle: {
+      timestamp: number;
+      open: number;
+      high: number;
+      low: number;
+      close: number;
+      volume: number;
+      isClosed: boolean;
+    },
+  ): void {
+    if (candle.isClosed) {
+      // Insert completed candle directly into the database
+      insertCandle(pair, interval, {
+        timestamp: candle.timestamp,
+        open: candle.open,
+        high: candle.high,
+        low: candle.low,
+        close: candle.close,
+        volume: candle.volume,
+      });
+      this.logger.debug(
+        `Exchange kline saved: ${pair} ${interval} O=${candle.open.toFixed(2)} H=${candle.high.toFixed(2)} L=${candle.low.toFixed(2)} C=${candle.close.toFixed(2)}`,
+      );
+    } else {
+      // For in-progress candles, update the current candle state without persisting
+      if (!this.currentCandles.has(pair)) {
+        this.currentCandles.set(pair, new Map());
+      }
+      const pairCandles = this.currentCandles.get(pair)!;
+      pairCandles.set(interval, {
+        timestamp: candle.timestamp,
+        open: candle.open,
+        high: candle.high,
+        low: candle.low,
+        close: candle.close,
+        volume: candle.volume,
+      });
+    }
+  }
+
+  /**
    * 强制保存当前所有未完成的K线（带错误保护）
    */
   flushAll(): void {

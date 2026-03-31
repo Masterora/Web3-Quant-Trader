@@ -1,4 +1,5 @@
 import type { Candle, Trade, Position, PortfolioSnapshot } from '../../utils/types';
+import type { ExchangeOrder } from '../../exchanges/interfaces';
 
 // ---- Auxiliary types used by the database layer ----
 
@@ -91,4 +92,14 @@ export interface IDatabase {
   // Risk state
   saveRiskState(state: RiskState): void;
   loadRiskState(): RiskState | null;
+
+  // Orders (v3 — unified exchange orders)
+  insertOrder(order: ExchangeOrder): void;
+  updateOrder(id: string, updates: Partial<ExchangeOrder>): void;
+  getOrder(id: string): ExchangeOrder | null;
+  getOrdersByStatus(statuses: string[]): ExchangeOrder[];
+
+  // Transactions & persistence
+  transaction(fn: () => void): void;
+  saveToDisk(): void;
 }

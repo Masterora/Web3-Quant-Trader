@@ -1,6 +1,6 @@
 import { getLogger } from '../utils/logger';
 import { getConfig, TradingPairConfig } from '../config';
-import { TradeSignal, OrderRequest, Position } from '../utils/types';
+import { TradeSignal, OrderRequest, Position, Candle } from '../utils/types';
 import { BaseStrategy } from '../strategies/base-strategy';
 import { MACrossoverStrategy } from '../strategies/ma-crossover';
 import { RSIStrategy } from '../strategies/rsi-strategy';
@@ -289,7 +289,22 @@ export class TradingEngine {
     }
 
     // 分析信号
-    const signal = strategy.analyze(candles, pairConfig.name, currentPrice);
+    let signal: TradeSignal;
+    const requiredTimeframes = strategy.getRequiredTimeframes?.();
+    if (requiredTimeframes && requiredTimeframes.length > 0 && strategy.analyzeMultiTimeframe) {
+      const candleMap = new Map<string, Candle[]>();
+      for (const tf of requiredTimeframes) {
+        candleMap.set(tf, getCandles(pairConfig.name, tf, strategy.getMinCandlesRequired() + 20));
+      }
+      signal = await strategy.analyzeMultiTimeframe({
+        pair: pairConfig.name,
+        currentPrice,
+        candles: candleMap,
+        primaryTimeframe: timeframe,
+      });
+    } else {
+      signal = await strategy.analyze(candles, pairConfig.name, currentPrice);
+    }
     this.lastSignals.set(pairConfig.name, signal);
 
     // 记录信号

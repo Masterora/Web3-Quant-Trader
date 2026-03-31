@@ -39,7 +39,7 @@ export class CrossChainArbStrategy extends BaseStrategy {
     if (prices.length > 100) prices.splice(0, prices.length - 100);
   }
 
-  analyze(candles: Candle[], pair: string, currentPrice: number): TradeSignal {
+  async analyze(candles: Candle[], pair: string, currentPrice: number): Promise<TradeSignal> {
     try {
       // Check for cross-venue arbitrage opportunities
       const externalPrices = this.externalPrices.get(pair) || [];

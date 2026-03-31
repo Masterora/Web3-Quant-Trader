@@ -71,7 +71,7 @@ a:hover { text-decoration: underline; }
   border-bottom: 1px solid var(--border);
 }
 
-.nav button {
+.nav a {
   background: none;
   border: none;
   color: var(--text2);
@@ -81,10 +81,11 @@ a:hover { text-decoration: underline; }
   cursor: pointer;
   border-bottom: 2px solid transparent;
   transition: all 0.15s;
+  text-decoration: none;
 }
 
-.nav button:hover { color: var(--text); }
-.nav button.active { color: var(--cyan); border-bottom-color: var(--cyan); }
+.nav a:hover { color: var(--text); text-decoration: none; }
+.nav a.active { color: var(--cyan); border-bottom-color: var(--cyan); }
 
 .content { padding: 16px; }
 

@@ -5,8 +5,10 @@ import { IDexAdapter, ERC20_ABI } from './dex-interface';
 import { UniswapV2Adapter } from './uniswap-v2';
 import { UniswapV3Adapter } from './uniswap-v3';
 import { CandleCollector } from '../data/candle-collector';
+import { WsPriceStream } from './ws-price-stream';
+import { createBinanceWsStream } from './binance-ws-stream';
 
-// 已知代币的近似价格（用于离线模拟模式）
+// Known token approximate prices (for offline simulation mode)
 const KNOWN_PRICES: Record<string, number> = {
   'WETH/USDC': 2050,
   'WETH/USDT': 2050,
@@ -16,12 +18,25 @@ const KNOWN_PRICES: Record<string, number> = {
   'WMATIC/USDT': 0.55,
 };
 
-// 连续获取失败多少次后自动切换到模拟模式
-const MAX_FETCH_FAILURES = 3;
+// Maximum polling backoff delay on consecutive failures (5 minutes)
+const MAX_BACKOFF_DELAY = 300000;
+// Base polling backoff delay (10 seconds)
+const BASE_BACKOFF_DELAY = 10000;
+
+// CEX/Binance dex identifiers that should use WebSocket streams
+const BINANCE_DEX_NAMES = new Set(['binance', 'binance_spot']);
+
+export interface PairFeedStatus {
+  source: 'ws' | 'polling' | 'simulation';
+  connected: boolean;
+  lastUpdate: number;
+}
 
 /**
- * 价格数据服务 - 管理所有交易对的实时价格
- * 当 RPC 不可用时自动切换为模拟价格模式（支持全局和逐对切换）
+ * Price data service - manages real-time prices for all trading pairs.
+ * Supports WebSocket streams for CEX pairs (e.g., Binance) and polling for DEX pairs.
+ * When RPC is unavailable, falls back to simulation mode (global or per-pair).
+ * Fetch failures use temporary exponential backoff, never permanently degrade.
  */
 export class PriceFeed {
   private adapters: Map<string, IDexAdapter> = new Map();
@@ -32,9 +47,18 @@ export class PriceFeed {
   private logger = getLogger();
   private isRunning = false;
   private simulationMode = false;
-  // 逐对模拟追踪：某个 pair 的 DEX 报价连续失败后自动降级为模拟
+  // Per-pair simulation tracking: pairs that start in simulation due to missing provider
   private pairSimulation: Set<string> = new Set();
+  // Per-pair fetch failure count for exponential backoff
   private fetchFailures: Map<string, number> = new Map();
+  // Per-pair current polling delay (ms), increases on failure, resets on success
+  private pairPollingDelay: Map<string, number> = new Map();
+  // Per-pair last update timestamp
+  private pairLastUpdate: Map<string, number> = new Map();
+  // WebSocket streams for pairs that use WS (e.g., Binance CEX)
+  private wsStreams: Map<string, WsPriceStream> = new Map();
+  // Track which pairs use WS
+  private wsPairs: Set<string> = new Set();
 
   constructor(candleCollector: CandleCollector) {
     this.candleCollector = candleCollector;
@@ -55,19 +79,18 @@ export class PriceFeed {
 
       let provider: ethers.JsonRpcProvider | null = null;
       try {
-        // 使用明确的 chainId 构造 Network，完全跳过 detectNetwork
         const network = ethers.Network.from(netConfig.chainId);
         provider = new ethers.JsonRpcProvider(netConfig.rpcUrl, network, {
           staticNetwork: network,
         });
-        // 5 秒超时测试连接：获取 block + eth_call 以确认真正可用
+        // 5s timeout connection test
         const blockPromise = provider.getBlockNumber();
         const timeoutPromise = new Promise<never>((_, reject) =>
           setTimeout(() => reject(new Error('RPC connection timeout (5s)')), 5000)
         );
         const blockNumber = await Promise.race([blockPromise, timeoutPromise]);
 
-        // 二次验证：真正发送一个 eth_call 确认数据可达
+        // Secondary validation: send an eth_call to confirm data is reachable
         const balancePromise = provider.getBalance('0x0000000000000000000000000000000000000001');
         const balanceTimeout = new Promise<never>((_, reject) =>
           setTimeout(() => reject(new Error('RPC validation timeout (5s)')), 5000)
@@ -86,14 +109,13 @@ export class PriceFeed {
         }
       } catch (err) {
         this.logger.warn(`Failed to connect to ${name}: ${(err as Error).message}`);
-        // 销毁失败的 provider，阻止 ethers.js 内部重试循环
         if (provider) {
           try { provider.destroy(); } catch { /* ignore */ }
         }
       }
     }
 
-    // 如果没有任何 RPC 连接成功，且不是 live 模式，启用全局模拟
+    // If no RPC connections and not live mode, enable global simulation
     if (connectedNetworks === 0 && config.mode !== 'live') {
       this.simulationMode = true;
       this.logger.warn('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
@@ -101,9 +123,15 @@ export class PriceFeed {
       this.logger.warn('  Prices will be generated locally for demonstration.');
       this.logger.warn('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
     } else if (config.mode !== 'live') {
-      // 尝试初始化 DEX 适配器；无 provider 的 pair 直接降级为模拟
       for (const pair of config.tradingPairs) {
         if (!pair.enabled) continue;
+
+        // Check if this pair should use WebSocket (Binance CEX)
+        if (BINANCE_DEX_NAMES.has(pair.dex)) {
+          this.initWsStream(pair);
+          continue;
+        }
+
         const provider = this.providers.get(pair.network);
         if (!provider) {
           this.pairSimulation.add(pair.name);
@@ -113,14 +141,58 @@ export class PriceFeed {
         await this.initPairAdapter(pair);
       }
     } else {
-      // Live 模式：正常初始化
+      // Live mode: normal initialization
       for (const pair of config.tradingPairs) {
         if (!pair.enabled) continue;
+
+        // Check if this pair should use WebSocket (Binance CEX)
+        if (BINANCE_DEX_NAMES.has(pair.dex)) {
+          this.initWsStream(pair);
+          continue;
+        }
+
         await this.initPairAdapter(pair);
       }
     }
 
-    this.logger.info(`PriceFeed initialized: ${this.simulationMode ? 'SIMULATION' : this.adapters.size + ' adapters' + (this.pairSimulation.size > 0 ? `, ${this.pairSimulation.size} simulated pairs` : '')}`);
+    const wsCount = this.wsPairs.size;
+    this.logger.info(
+      `PriceFeed initialized: ${this.simulationMode ? 'SIMULATION' : this.adapters.size + ' adapters'
+      }${wsCount > 0 ? `, ${wsCount} WS streams` : ''
+      }${this.pairSimulation.size > 0 ? `, ${this.pairSimulation.size} simulated pairs` : ''}`
+    );
+  }
+
+  /**
+   * Initialize a WebSocket stream for a Binance CEX pair.
+   */
+  private initWsStream(pair: TradingPairConfig): void {
+    // Group pairs by exchange for a single WS connection.
+    // For simplicity, each pair gets its own stream (Binance supports multi-stream URLs anyway).
+    const stream = createBinanceWsStream([pair.name]);
+    this.wsStreams.set(pair.name, stream);
+    this.wsPairs.add(pair.name);
+
+    stream.on('price', (data: { pair: string; price: number; volume?: number; timestamp: number }) => {
+      this.prices.set(data.pair, data.price);
+      this.pairLastUpdate.set(data.pair, Date.now());
+      this.candleCollector.onPrice(data.pair, data.price, data.volume ?? 0);
+      this.logger.debug(`[WS] ${data.pair}: $${data.price.toFixed(6)}`);
+    });
+
+    stream.on('connected', () => {
+      this.logger.info(`WebSocket connected for ${pair.name}`);
+    });
+
+    stream.on('disconnected', () => {
+      this.logger.warn(`WebSocket disconnected for ${pair.name}, will reconnect`);
+    });
+
+    stream.on('error', (err: Error) => {
+      this.logger.warn(`WebSocket error for ${pair.name}: ${err.message}`);
+    });
+
+    this.logger.info(`WebSocket stream initialized for ${pair.name} via ${pair.dex}`);
   }
 
   private async initPairAdapter(pair: TradingPairConfig): Promise<void> {
@@ -157,22 +229,25 @@ export class PriceFeed {
     this.isRunning = true;
 
     const config = getConfig();
-    const interval = config.dataCollection.priceCheckInterval * 1000;
+    const baseInterval = config.dataCollection.priceCheckInterval * 1000;
 
+    // Start WebSocket streams
+    for (const [pairName, stream] of this.wsStreams) {
+      stream.connect();
+      this.logger.info(`WebSocket stream started for ${pairName}`);
+    }
+
+    // Start polling for non-WS pairs
     for (const pair of config.tradingPairs) {
       if (!pair.enabled) continue;
 
-      const timer = setInterval(async () => {
-        if (this.shouldSimulate(pair.name)) {
-          this.generateSimulatedPrice(pair);
-        } else {
-          await this.fetchPrice(pair);
-        }
-      }, interval);
+      // Skip WS pairs - they are handled by the stream above
+      if (this.wsPairs.has(pair.name)) continue;
 
-      this.priceIntervals.set(pair.name, timer);
+      this.pairPollingDelay.set(pair.name, baseInterval);
+      this.startPollingPair(pair, baseInterval);
 
-      // 立即获取/生成首个价格
+      // Immediately fetch/generate the first price
       if (this.shouldSimulate(pair.name)) {
         this.generateSimulatedPrice(pair);
       } else {
@@ -180,31 +255,65 @@ export class PriceFeed {
       }
     }
 
-    this.logger.info(`Price feed started, checking every ${config.dataCollection.priceCheckInterval}s${this.simulationMode ? ' (simulation)' : ''}`);
+    this.logger.info(`Price feed started, polling every ${config.dataCollection.priceCheckInterval}s${this.simulationMode ? ' (simulation)' : ''}, ${this.wsPairs.size} WS streams`);
   }
 
-  /** 判断某个交易对是否应使用模拟模式 */
+  /**
+   * Start polling for a single pair with dynamic interval support.
+   * On failure, the interval increases via exponential backoff.
+   * On success, it resets to the base interval.
+   */
+  private startPollingPair(pair: TradingPairConfig, interval: number): void {
+    // Clear any existing timer for this pair
+    const existingTimer = this.priceIntervals.get(pair.name);
+    if (existingTimer) {
+      clearInterval(existingTimer);
+    }
+
+    const timer = setInterval(async () => {
+      if (this.shouldSimulate(pair.name)) {
+        this.generateSimulatedPrice(pair);
+      } else {
+        await this.fetchPrice(pair);
+      }
+    }, interval);
+
+    this.priceIntervals.set(pair.name, timer);
+  }
+
+  /** Check if a trading pair should use simulation mode */
   private shouldSimulate(pairName: string): boolean {
     return this.simulationMode || this.pairSimulation.has(pairName);
   }
 
   stop(): void {
     this.isRunning = false;
+
+    // Stop polling timers
     for (const [, timer] of this.priceIntervals) {
       clearInterval(timer);
     }
     this.priceIntervals.clear();
+
+    // Disconnect WebSocket streams
+    for (const [pairName, stream] of this.wsStreams) {
+      stream.disconnect();
+      this.logger.info(`WebSocket stream stopped for ${pairName}`);
+    }
+
     this.candleCollector.flushAll();
     this.logger.info('Price feed stopped');
   }
 
   /**
-   * 从 DEX 获取真实价格，连续失败N次后自动降级为模拟
+   * Fetch real price from DEX. On failure, apply temporary exponential backoff.
+   * Never permanently degrades to simulation - always keeps retrying.
    */
   private async fetchPrice(pair: TradingPairConfig): Promise<void> {
     const adapter = this.adapters.get(pair.name);
     if (!adapter) {
-      this.degradeToSimulation(pair);
+      // No adapter available - use simulation for this tick but don't permanently degrade
+      this.generateSimulatedPrice(pair);
       return;
     }
 
@@ -216,53 +325,47 @@ export class PriceFeed {
       const price = await Promise.race([pricePromise, timeoutPromise]);
 
       this.prices.set(pair.name, price);
+      this.pairLastUpdate.set(pair.name, Date.now());
       this.candleCollector.onPrice(pair.name, price);
-      this.fetchFailures.set(pair.name, 0); // 成功则重置计数
+      this.fetchFailures.set(pair.name, 0);
       this.logger.debug(`${pair.name}: $${price.toFixed(6)}`);
+
+      // On success, reset polling delay back to normal
+      const config = getConfig();
+      const baseInterval = config.dataCollection.priceCheckInterval * 1000;
+      const currentDelay = this.pairPollingDelay.get(pair.name) || baseInterval;
+      if (currentDelay !== baseInterval) {
+        this.pairPollingDelay.set(pair.name, baseInterval);
+        this.startPollingPair(pair, baseInterval);
+        this.logger.info(`${pair.name}: polling delay reset to ${baseInterval}ms after successful fetch`);
+      }
     } catch (err) {
       const failures = (this.fetchFailures.get(pair.name) || 0) + 1;
       this.fetchFailures.set(pair.name, failures);
 
-      if (failures >= MAX_FETCH_FAILURES) {
-        this.degradeToSimulation(pair);
-      } else {
-        this.logger.warn(`Price fetch failed for ${pair.name} (${failures}/${MAX_FETCH_FAILURES}): ${(err as Error).message}`);
+      // Exponential backoff: 10s, 20s, 40s, 80s, 160s, max 300s (5 min)
+      const newDelay = Math.min(BASE_BACKOFF_DELAY * Math.pow(2, failures - 1), MAX_BACKOFF_DELAY);
+      const currentDelay = this.pairPollingDelay.get(pair.name) || 0;
+
+      this.logger.warn(
+        `Price fetch failed for ${pair.name} (failures: ${failures}): ${(err as Error).message}`
+      );
+
+      if (newDelay !== currentDelay && this.isRunning) {
+        this.pairPollingDelay.set(pair.name, newDelay);
+        this.startPollingPair(pair, newDelay);
+        this.logger.info(`${pair.name}: polling delay increased to ${newDelay}ms due to failures`);
       }
     }
   }
 
-  /** 将某个 pair 降级为模拟模式，清理相关适配器 */
-  private degradeToSimulation(pair: TradingPairConfig): void {
-    if (this.pairSimulation.has(pair.name)) return;
-    this.pairSimulation.add(pair.name);
-    this.adapters.delete(pair.name); // 移除适配器防止后续 RPC 调用
-    this.logger.warn(`${pair.name} degraded to SIMULATION mode after repeated fetch failures`);
-
-    // 检查该网络是否还有活跃的非模拟 pair，如果没有则销毁 provider
-    const config = getConfig();
-    const hasActivePair = config.tradingPairs.some(
-      p => p.enabled && p.network === pair.network && !this.pairSimulation.has(p.name)
-    );
-    if (!hasActivePair && this.providers.has(pair.network)) {
-      try {
-        (this.providers.get(pair.network) as any)?.destroy?.();
-      } catch { /* ignore */ }
-      this.providers.delete(pair.network);
-      this.logger.info(`Provider for ${pair.network} destroyed (no active pairs)`);
-    }
-
-    // 立即生成一个模拟价格
-    this.generateSimulatedPrice(pair);
-  }
-
   /**
-   * 模拟价格生成（基于随机游走 + 均值回归）
+   * Simulated price generation (random walk + mean reversion)
    */
   private generateSimulatedPrice(pair: TradingPairConfig): void {
     const basePrice = KNOWN_PRICES[pair.name] || 100;
     const current = this.prices.get(pair.name) || basePrice;
 
-    // 随机游走: ±0.3% 范围波动，带微弱均值回归
     const volatility = 0.003;
     const meanReversion = 0.001;
     const random = (Math.random() - 0.5) * 2 * volatility;
@@ -271,6 +374,7 @@ export class PriceFeed {
 
     const newPrice = current * (1 + change);
     this.prices.set(pair.name, newPrice);
+    this.pairLastUpdate.set(pair.name, Date.now());
     this.candleCollector.onPrice(pair.name, newPrice, Math.random() * 100);
 
     this.logger.debug(`[SIM] ${pair.name}: $${newPrice.toFixed(4)}`);
@@ -296,9 +400,45 @@ export class PriceFeed {
     return this.simulationMode;
   }
 
-  /** 某个 pair 是否处于模拟模式 */
+  /** Check if a specific pair is in simulation mode */
   isPairSimulated(pair: string): boolean {
     return this.shouldSimulate(pair);
+  }
+
+  /**
+   * Get per-pair connection status for monitoring and diagnostics.
+   */
+  getPriceFeedStatus(): Map<string, PairFeedStatus> {
+    const result = new Map<string, PairFeedStatus>();
+    const config = getConfig();
+
+    for (const pair of config.tradingPairs) {
+      if (!pair.enabled) continue;
+
+      if (this.wsPairs.has(pair.name)) {
+        const stream = this.wsStreams.get(pair.name);
+        const status = stream?.getStatus();
+        result.set(pair.name, {
+          source: 'ws',
+          connected: status?.connected ?? false,
+          lastUpdate: this.pairLastUpdate.get(pair.name) || 0,
+        });
+      } else if (this.shouldSimulate(pair.name)) {
+        result.set(pair.name, {
+          source: 'simulation',
+          connected: true,
+          lastUpdate: this.pairLastUpdate.get(pair.name) || 0,
+        });
+      } else {
+        result.set(pair.name, {
+          source: 'polling',
+          connected: this.adapters.has(pair.name),
+          lastUpdate: this.pairLastUpdate.get(pair.name) || 0,
+        });
+      }
+    }
+
+    return result;
   }
 
   async getBalances(network: string): Promise<Map<string, { balance: bigint; decimals: number; symbol: string }>> {

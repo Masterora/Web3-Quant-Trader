@@ -15,7 +15,7 @@ vi.mock('../utils/logger', () => ({
 
 class MockStrategy extends BaseStrategy {
   name = 'mock';
-  analyze(_candles: Candle[], pair: string, price: number): TradeSignal {
+  async analyze(_candles: Candle[], pair: string, price: number): Promise<TradeSignal> {
     return this.createSignal('HOLD', 0.5, pair, price, 'test');
   }
   getMinCandlesRequired() { return 10; }

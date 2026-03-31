@@ -3,14 +3,25 @@ import { Candle, TradeSignal } from '../../utils/types';
 import { extractFeatures, FeatureSet } from './feature-engineering';
 import { sma, ema, rsi, bollingerBands, lastValid } from '../../data/indicators';
 import { getLogger } from '../../utils/logger';
+import { isAvailable as isOnnxAvailable, loadModel, OnnxModel } from './onnx-inference';
+
+/**
+ * Configuration for the ML strategy's ONNX model path.
+ */
+export interface MLStrategyConfig {
+  modelPath?: string;
+}
 
 /**
  * ML Prediction Strategy
  *
- * A statistical machine-learning approach that works without external
- * dependencies (no ONNX, TensorFlow, etc.).
+ * A statistical machine-learning approach that can optionally use an ONNX
+ * model for inference when onnxruntime-node is available.
  *
- * The strategy uses an ensemble of three scoring models:
+ * When ONNX is available and a model path is configured:
+ *   - Uses the ONNX model for prediction
+ *
+ * Otherwise falls back to the built-in statistical ensemble of three scoring models:
  *   1. Weighted feature scoring (logistic-regression style)
  *   2. Multi-timeframe momentum scoring
  *   3. Mean-reversion scoring (deviation from moving averages)
@@ -31,11 +42,59 @@ export class MLStrategy extends BaseStrategy {
 
   private logger = getLogger();
 
+  /** Optional ONNX model for inference. */
+  private onnxModel: OnnxModel | null = null;
+
+  /** Whether ONNX inference is being used. */
+  private useOnnx = false;
+
+  /** Configuration: optional ONNX model path. */
+  private config: MLStrategyConfig;
+
+  constructor(config?: MLStrategyConfig) {
+    super();
+    this.config = config ?? {};
+  }
+
   getMinCandlesRequired(): number {
     return this.minCandles;
   }
 
-  analyze(candles: Candle[], pair: string, currentPrice: number): TradeSignal {
+  /**
+   * Lifecycle hook: attempt to load the ONNX model if configured and available.
+   */
+  async initialize(): Promise<void> {
+    if (this.config.modelPath && isOnnxAvailable()) {
+      try {
+        this.logger.info(`Loading ONNX model for ML strategy: ${this.config.modelPath}`);
+        this.onnxModel = await loadModel(this.config.modelPath);
+        this.useOnnx = true;
+        this.logger.info('ONNX model loaded successfully; using ONNX inference');
+      } catch (err: any) {
+        this.logger.warn(`Failed to load ONNX model, falling back to statistical ensemble: ${err.message}`);
+        this.onnxModel = null;
+        this.useOnnx = false;
+      }
+    } else {
+      if (this.config.modelPath && !isOnnxAvailable()) {
+        this.logger.info('ONNX model path configured but onnxruntime-node is not available; using statistical ensemble');
+      }
+      this.useOnnx = false;
+    }
+  }
+
+  /**
+   * Lifecycle hook: dispose of the ONNX model session.
+   */
+  async dispose(): Promise<void> {
+    if (this.onnxModel) {
+      await this.onnxModel.dispose();
+      this.onnxModel = null;
+      this.useOnnx = false;
+    }
+  }
+
+  async analyze(candles: Candle[], pair: string, currentPrice: number): Promise<TradeSignal> {
     try {
       if (candles.length < this.minCandles) {
         return this.createSignal('HOLD', 0, pair, currentPrice,
@@ -48,81 +107,156 @@ export class MLStrategy extends BaseStrategy {
       // 1. Extract features
       const featureSet = extractFeatures(window, true);
 
-      // 2. Train weights from feature-return correlations
-      this.trainWeights(featureSet);
-
-      // 3. Compute ensemble scores
-      const featureScore = this.computeFeatureScore(featureSet);
-      const momentumScore = this.computeMomentumScore(window);
-      const meanReversionScore = this.computeMeanReversionScore(window);
-
-      // 4. Ensemble: weighted average of the three models
-      const ensembleScore = (
-        featureScore * 0.4 +
-        momentumScore * 0.35 +
-        meanReversionScore * 0.25
-      );
-
-      // 5. Agreement: boost strength when models agree, reduce when they disagree
-      const signs = [
-        Math.sign(featureScore),
-        Math.sign(momentumScore),
-        Math.sign(meanReversionScore),
-      ];
-      const agreementCount = signs.filter(s => s === Math.sign(ensembleScore)).length;
-      const agreementBoost = agreementCount / 3; // 0.33, 0.67, or 1.0
-
-      const rawStrength = Math.abs(ensembleScore) * agreementBoost;
-      const strength = Math.max(0, Math.min(1, rawStrength));
-
-      // 6. Threshold: require minimum conviction
-      const SIGNAL_THRESHOLD = 0.15;
-
-      this.logger.debug('ML ensemble scores', {
-        pair,
-        featureScore: featureScore.toFixed(4),
-        momentumScore: momentumScore.toFixed(4),
-        meanReversionScore: meanReversionScore.toFixed(4),
-        ensembleScore: ensembleScore.toFixed(4),
-        agreement: agreementCount,
-        strength: strength.toFixed(4),
-      });
-
-      if (ensembleScore > SIGNAL_THRESHOLD && strength > 0.1) {
-        return this.createSignal('BUY', strength, pair, currentPrice,
-          `ML ensemble BUY: score=${ensembleScore.toFixed(3)}, agreement=${agreementCount}/3`,
-          {
-            ensembleScore,
-            featureScore,
-            momentumScore,
-            meanReversionScore,
-            agreement: agreementCount,
-          },
-        );
+      // Try ONNX inference if available
+      if (this.useOnnx && this.onnxModel) {
+        return this.analyzeWithOnnx(featureSet, window, pair, currentPrice);
       }
 
-      if (ensembleScore < -SIGNAL_THRESHOLD && strength > 0.1) {
-        return this.createSignal('SELL', strength, pair, currentPrice,
-          `ML ensemble SELL: score=${ensembleScore.toFixed(3)}, agreement=${agreementCount}/3`,
-          {
-            ensembleScore,
-            featureScore,
-            momentumScore,
-            meanReversionScore,
-            agreement: agreementCount,
-          },
-        );
-      }
-
-      return this.createSignal('HOLD', 0, pair, currentPrice,
-        `ML ensemble HOLD: score=${ensembleScore.toFixed(3)}, below threshold`,
-        { ensembleScore, featureScore, momentumScore, meanReversionScore },
-      );
+      // Fall back to statistical ensemble
+      return this.analyzeWithEnsemble(featureSet, window, pair, currentPrice);
     } catch (error) {
       this.logger.error('MLStrategy.analyze error', { error: (error as Error).message, pair });
       return this.createSignal('HOLD', 0, pair, currentPrice,
         `ML: analysis error - ${(error as Error).message}`);
     }
+  }
+
+  // ----------------------------------------------------------------
+  // ONNX inference path
+  // ----------------------------------------------------------------
+
+  /**
+   * Run prediction using the loaded ONNX model.
+   */
+  private async analyzeWithOnnx(
+    featureSet: FeatureSet,
+    _window: Candle[],
+    pair: string,
+    currentPrice: number,
+  ): Promise<TradeSignal> {
+    const latestFeatures = featureSet.features[featureSet.features.length - 1];
+
+    try {
+      const prediction = await this.onnxModel!.predict(latestFeatures);
+
+      // Interpret output: assume single value in [-1, 1] range (or apply tanh)
+      const rawScore = prediction.length > 0 ? prediction[0] : 0;
+      const score = Math.tanh(rawScore);
+      const strength = Math.abs(score);
+
+      const SIGNAL_THRESHOLD = 0.15;
+
+      this.logger.debug('ML ONNX prediction', {
+        pair,
+        rawScore: rawScore.toFixed(4),
+        score: score.toFixed(4),
+        strength: strength.toFixed(4),
+      });
+
+      if (score > SIGNAL_THRESHOLD && strength > 0.1) {
+        return this.createSignal('BUY', strength, pair, currentPrice,
+          `ML ONNX BUY: score=${score.toFixed(3)}`,
+          { onnxScore: score, source: 'onnx' },
+        );
+      }
+
+      if (score < -SIGNAL_THRESHOLD && strength > 0.1) {
+        return this.createSignal('SELL', strength, pair, currentPrice,
+          `ML ONNX SELL: score=${score.toFixed(3)}`,
+          { onnxScore: score, source: 'onnx' },
+        );
+      }
+
+      return this.createSignal('HOLD', 0, pair, currentPrice,
+        `ML ONNX HOLD: score=${score.toFixed(3)}, below threshold`,
+        { onnxScore: score, source: 'onnx' },
+      );
+    } catch (err: any) {
+      this.logger.warn(`ONNX inference failed, falling back to ensemble: ${err.message}`);
+      return this.analyzeWithEnsemble(featureSet, _window, pair, currentPrice);
+    }
+  }
+
+  // ----------------------------------------------------------------
+  // Statistical ensemble path (original)
+  // ----------------------------------------------------------------
+
+  private analyzeWithEnsemble(
+    featureSet: FeatureSet,
+    window: Candle[],
+    pair: string,
+    currentPrice: number,
+  ): TradeSignal {
+    // 2. Train weights from feature-return correlations
+    this.trainWeights(featureSet);
+
+    // 3. Compute ensemble scores
+    const featureScore = this.computeFeatureScore(featureSet);
+    const momentumScore = this.computeMomentumScore(window);
+    const meanReversionScore = this.computeMeanReversionScore(window);
+
+    // 4. Ensemble: weighted average of the three models
+    const ensembleScore = (
+      featureScore * 0.4 +
+      momentumScore * 0.35 +
+      meanReversionScore * 0.25
+    );
+
+    // 5. Agreement: boost strength when models agree, reduce when they disagree
+    const signs = [
+      Math.sign(featureScore),
+      Math.sign(momentumScore),
+      Math.sign(meanReversionScore),
+    ];
+    const agreementCount = signs.filter(s => s === Math.sign(ensembleScore)).length;
+    const agreementBoost = agreementCount / 3; // 0.33, 0.67, or 1.0
+
+    const rawStrength = Math.abs(ensembleScore) * agreementBoost;
+    const strength = Math.max(0, Math.min(1, rawStrength));
+
+    // 6. Threshold: require minimum conviction
+    const SIGNAL_THRESHOLD = 0.15;
+
+    this.logger.debug('ML ensemble scores', {
+      pair,
+      featureScore: featureScore.toFixed(4),
+      momentumScore: momentumScore.toFixed(4),
+      meanReversionScore: meanReversionScore.toFixed(4),
+      ensembleScore: ensembleScore.toFixed(4),
+      agreement: agreementCount,
+      strength: strength.toFixed(4),
+    });
+
+    if (ensembleScore > SIGNAL_THRESHOLD && strength > 0.1) {
+      return this.createSignal('BUY', strength, pair, currentPrice,
+        `ML ensemble BUY: score=${ensembleScore.toFixed(3)}, agreement=${agreementCount}/3`,
+        {
+          ensembleScore,
+          featureScore,
+          momentumScore,
+          meanReversionScore,
+          agreement: agreementCount,
+        },
+      );
+    }
+
+    if (ensembleScore < -SIGNAL_THRESHOLD && strength > 0.1) {
+      return this.createSignal('SELL', strength, pair, currentPrice,
+        `ML ensemble SELL: score=${ensembleScore.toFixed(3)}, agreement=${agreementCount}/3`,
+        {
+          ensembleScore,
+          featureScore,
+          momentumScore,
+          meanReversionScore,
+          agreement: agreementCount,
+        },
+      );
+    }
+
+    return this.createSignal('HOLD', 0, pair, currentPrice,
+      `ML ensemble HOLD: score=${ensembleScore.toFixed(3)}, below threshold`,
+      { ensembleScore, featureScore, momentumScore, meanReversionScore },
+    );
   }
 
   // ----------------------------------------------------------------

@@ -6,22 +6,259 @@ import { OrderRequest, Trade, Position } from '../utils/types';
 import { PriceFeed } from '../dex/price-feed';
 import { RiskManager } from './risk-manager';
 import { insertTrade, updateTradeStatus, upsertPosition, closePosition, getPositionByPair } from '../data/database';
+import { OrderStateMachine } from './order-state-machine';
+import type { OrderStatus } from './order-state-machine';
+import type { IUnifiedExchangeAdapter, ExchangeOrder, PlaceOrderRequest } from '../exchanges/interfaces';
+import type { IDatabase } from '../data/db/interface';
+import { EventBus } from '../core/event-bus';
+import { Events } from '../core/events';
+
+/** Configuration for v3 order management capabilities. */
+export interface OrderManagerV3Deps {
+  adapter: IUnifiedExchangeAdapter;
+  db: IDatabase;
+  eventBus: EventBus;
+}
+
+/** Retry configuration defaults. */
+const RETRY_BASE_DELAY_MS = 1000;
+const RETRY_MAX_ATTEMPTS = 3;
+const POLL_INTERVAL_MS = 5000;
 
 /**
- * 订单管理器 - 负责订单创建、执行、状态追踪
+ * Order Manager — manages order creation, execution, state tracking.
+ *
+ * Backward-compatible: existing (priceFeed, riskManager) constructor still works.
+ * When v3 deps are provided, enables state-machine-driven order lifecycle,
+ * retry with exponential backoff, polling, and DB persistence.
  */
 export class OrderManager {
   private priceFeed: PriceFeed;
   private riskManager: RiskManager;
   private logger = getLogger();
 
-  constructor(priceFeed: PriceFeed, riskManager: RiskManager) {
+  // v3 components (optional for backward compatibility)
+  private stateMachine: OrderStateMachine | null = null;
+  private adapter: IUnifiedExchangeAdapter | null = null;
+  private db: IDatabase | null = null;
+  private eventBus: EventBus | null = null;
+  private pollTimer: NodeJS.Timeout | null = null;
+
+  constructor(priceFeed: PriceFeed, riskManager: RiskManager, v3Deps?: OrderManagerV3Deps) {
     this.priceFeed = priceFeed;
     this.riskManager = riskManager;
+
+    if (v3Deps) {
+      this.adapter = v3Deps.adapter;
+      this.db = v3Deps.db;
+      this.eventBus = v3Deps.eventBus;
+      this.stateMachine = new OrderStateMachine(v3Deps.eventBus);
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // v3: Unified order submission with state machine + retry
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Submit an order through the unified exchange adapter with state machine
+   * tracking, DB persistence, and retry with exponential backoff.
+   *
+   * Requires v3 deps (adapter, db, eventBus) to be provided at construction.
+   */
+  async submitOrder(request: PlaceOrderRequest): Promise<ExchangeOrder> {
+    if (!this.adapter || !this.db || !this.stateMachine) {
+      throw new Error('OrderManager v3 deps (adapter, db, eventBus) are required for submitOrder');
+    }
+
+    const now = Date.now();
+    const orderId = crypto.randomUUID();
+
+    // Create local order record in PENDING state
+    const localOrder: ExchangeOrder = {
+      id: orderId,
+      exchange: this.adapter.name,
+      pair: request.pair,
+      side: request.side,
+      type: request.type,
+      status: 'pending',
+      price: request.price ?? 0,
+      amount: request.amount,
+      filledAmount: 0,
+      filledPrice: 0,
+      fee: 0,
+      feeAsset: '',
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    // Persist and emit CREATED event
+    this.db.insertOrder(localOrder);
+    this.eventBus!.emitSync(Events.ORDER_CREATED, {
+      orderId,
+      pair: request.pair,
+      side: request.side,
+      type: request.type,
+      status: 'pending',
+      price: request.price ?? 0,
+      amount: request.amount,
+      filledAmount: 0,
+      timestamp: now,
+    });
+
+    // Attempt to place on exchange with exponential backoff retry
+    let lastError: Error | null = null;
+    for (let attempt = 0; attempt < RETRY_MAX_ATTEMPTS; attempt++) {
+      try {
+        const exchangeOrder = await this.adapter.placeOrder(request);
+        const targetStatus = exchangeOrder.status as OrderStatus;
+
+        // Always transition through 'submitted' first — the FSM requires
+        // pending -> submitted before reaching filled/partial/etc.
+        // For MARKET orders the exchange may return 'filled' directly.
+        this.stateMachine.transition(orderId, 'pending', 'submitted', exchangeOrder);
+
+        let finalStatus: OrderStatus = 'submitted';
+
+        // If the exchange already resolved to a further state (e.g., filled for
+        // a MARKET order), apply the second transition.
+        if (targetStatus !== 'submitted' && this.stateMachine.canTransition('submitted', targetStatus)) {
+          this.stateMachine.transition(orderId, 'submitted', targetStatus, exchangeOrder);
+          finalStatus = targetStatus;
+        }
+
+        // Merge exchange response into local record
+        const updatedOrder: ExchangeOrder = {
+          ...localOrder,
+          status: finalStatus,
+          externalId: exchangeOrder.externalId,
+          txHash: exchangeOrder.txHash,
+          filledAmount: exchangeOrder.filledAmount,
+          filledPrice: exchangeOrder.filledPrice,
+          fee: exchangeOrder.fee,
+          feeAsset: exchangeOrder.feeAsset,
+          updatedAt: Date.now(),
+        };
+
+        this.db.updateOrder(orderId, {
+          status: finalStatus,
+          externalId: exchangeOrder.externalId,
+          txHash: exchangeOrder.txHash,
+          filledAmount: exchangeOrder.filledAmount,
+          filledPrice: exchangeOrder.filledPrice,
+          fee: exchangeOrder.fee,
+          feeAsset: exchangeOrder.feeAsset,
+          updatedAt: updatedOrder.updatedAt,
+        });
+
+        this.logger.info(`Order ${orderId} placed successfully (status: ${finalStatus}, attempt: ${attempt + 1})`);
+        return updatedOrder;
+      } catch (err) {
+        lastError = err instanceof Error ? err : new Error(String(err));
+        this.logger.warn(`Order ${orderId} submission attempt ${attempt + 1}/${RETRY_MAX_ATTEMPTS} failed: ${lastError.message}`);
+
+        if (attempt < RETRY_MAX_ATTEMPTS - 1) {
+          const delay = RETRY_BASE_DELAY_MS * Math.pow(2, attempt);
+          await this.sleep(delay);
+        }
+      }
+    }
+
+    // All retries exhausted — transition to FAILED
+    this.stateMachine.transition(orderId, 'pending', 'failed', localOrder);
+    const failedOrder: ExchangeOrder = {
+      ...localOrder,
+      status: 'failed',
+      updatedAt: Date.now(),
+    };
+    this.db.updateOrder(orderId, { status: 'failed', updatedAt: failedOrder.updatedAt });
+
+    this.logger.error(`Order ${orderId} failed after ${RETRY_MAX_ATTEMPTS} attempts: ${lastError?.message}`);
+    return failedOrder;
+  }
+
+  // ---------------------------------------------------------------------------
+  // v3: Polling for open orders
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Start polling open orders (submitted/partial) every 5 seconds.
+   * For each non-terminal order, queries the exchange for current status
+   * and updates the local state if it has changed.
+   */
+  startPolling(): void {
+    if (this.pollTimer) return;
+    if (!this.adapter || !this.db || !this.stateMachine) {
+      throw new Error('OrderManager v3 deps required for polling');
+    }
+
+    this.logger.info('Order polling started (interval: 5s)');
+    this.pollTimer = setInterval(() => {
+      this.pollOpenOrders().catch(err => {
+        this.logger.error(`Order polling error: ${err}`);
+      });
+    }, POLL_INTERVAL_MS);
   }
 
   /**
-   * 执行买入订单
+   * Stop polling open orders.
+   */
+  stopPolling(): void {
+    if (this.pollTimer) {
+      clearInterval(this.pollTimer);
+      this.pollTimer = null;
+      this.logger.info('Order polling stopped');
+    }
+  }
+
+  /**
+   * Poll all non-terminal orders and update their status from the exchange.
+   */
+  async pollOpenOrders(): Promise<void> {
+    if (!this.adapter || !this.db || !this.stateMachine) return;
+
+    const openOrders = this.db.getOrdersByStatus(['submitted', 'partial']);
+    if (openOrders.length === 0) return;
+
+    for (const order of openOrders) {
+      try {
+        const queryId = order.externalId ?? order.id;
+        const exchangeStatus = await this.adapter.getOrderStatus(queryId);
+        const newStatus = exchangeStatus.status as OrderStatus;
+
+        if (newStatus !== order.status) {
+          if (this.stateMachine.canTransition(order.status as OrderStatus, newStatus)) {
+            this.stateMachine.transition(order.id, order.status as OrderStatus, newStatus, {
+              ...order,
+              ...exchangeStatus,
+            });
+
+            this.db.updateOrder(order.id, {
+              status: newStatus,
+              filledAmount: exchangeStatus.filledAmount,
+              filledPrice: exchangeStatus.filledPrice,
+              fee: exchangeStatus.fee,
+              feeAsset: exchangeStatus.feeAsset,
+              updatedAt: Date.now(),
+            });
+
+            this.logger.info(`Order ${order.id} polled: ${order.status} -> ${newStatus}`);
+          } else {
+            this.logger.warn(`Order ${order.id}: cannot transition ${order.status} -> ${newStatus}, skipping`);
+          }
+        }
+      } catch (err) {
+        this.logger.error(`Failed to poll order ${order.id}: ${err}`);
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Legacy: executeBuy / executeSell (unchanged for backward compatibility)
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Execute a BUY order (legacy path for trading-engine.ts).
    */
   async executeBuy(request: OrderRequest): Promise<Trade | null> {
     const tradeId = this.generateTradeId();
@@ -56,7 +293,7 @@ export class OrderManager {
   }
 
   /**
-   * 执行卖出订单
+   * Execute a SELL order (legacy path for trading-engine.ts).
    */
   async executeSell(request: OrderRequest): Promise<Trade | null> {
     const tradeId = this.generateTradeId();
@@ -91,7 +328,7 @@ export class OrderManager {
   }
 
   /**
-   * 实盘交易执行
+   * Live trade execution (legacy).
    */
   private async executeLiveTrade(trade: Trade, request: OrderRequest): Promise<Trade | null> {
     const adapter = this.priceFeed.getAdapter(request.pair);
@@ -115,26 +352,21 @@ export class OrderManager {
         ? [pairConfig.decimalsB, pairConfig.decimalsA]
         : [pairConfig.decimalsA, pairConfig.decimalsB];
 
-      // 计算输入量
       const amountIn = trade.side === 'BUY'
         ? ethers.parseUnits((trade.amount * trade.price).toFixed(decimalsIn), decimalsIn)
         : ethers.parseUnits(trade.amount.toFixed(decimalsIn), decimalsIn);
 
-      // 获取报价
       const quote = await adapter.getQuote(tokenIn, tokenOut, amountIn, decimalsIn, decimalsOut);
 
-      // 检查滑点
       if (quote.priceImpact > request.maxSlippage) {
         this.logger.warn(`Slippage too high for ${request.pair}: ${quote.priceImpact.toFixed(2)}% > ${request.maxSlippage}%`);
         updateTradeStatus(trade.id, 'failed');
         return null;
       }
 
-      // 计算最小输出量（考虑滑点容忍度）
       const slippageFactor = BigInt(Math.floor((1 - request.maxSlippage / 100) * 10000));
       const minAmountOut = (quote.outputAmount * slippageFactor) / 10000n;
 
-      // 执行交换
       const tx = await adapter.swap(tokenIn, tokenOut, amountIn, minAmountOut);
 
       trade.txHash = tx.hash;
@@ -143,7 +375,6 @@ export class OrderManager {
 
       this.logger.info(`TX submitted: ${tx.hash}`);
 
-      // 等待确认
       const receipt = await tx.wait();
       if (receipt && receipt.status === 1) {
         trade.status = 'confirmed';
@@ -153,7 +384,6 @@ export class OrderManager {
 
         this.logger.info(`Trade confirmed: ${trade.id} (TX: ${tx.hash})`);
 
-        // 更新持仓
         this.updatePosition(trade);
         this.riskManager.recordTrade(trade.pair);
 
@@ -172,10 +402,9 @@ export class OrderManager {
   }
 
   /**
-   * 模拟交易执行
+   * Paper trade execution (legacy).
    */
   private async executePaperTrade(trade: Trade, request: OrderRequest): Promise<Trade | null> {
-    // 模拟滑点和延迟
     const simulatedPrice = this.priceFeed.simulateSwapPrice(request.pair, trade.side, trade.amount);
     if (!simulatedPrice) {
       updateTradeStatus(trade.id, 'failed');
@@ -184,18 +413,16 @@ export class OrderManager {
 
     trade.price = simulatedPrice;
     trade.valueUSD = trade.amount * simulatedPrice;
-    trade.fee = trade.valueUSD * 0.003; // 模拟0.3%手续费
+    trade.fee = trade.valueUSD * 0.003;
     trade.feeToken = 'USD';
     trade.txHash = `paper_${trade.id}`;
     trade.status = 'confirmed';
     trade.slippage = Math.abs(simulatedPrice - request.signal.price) / request.signal.price * 100;
 
-    // 只更新最终状态，不重复 insert（初始 insert 已在 executeBuy/executeSell 中完成）
-    insertTrade(trade); // INSERT OR REPLACE with final values
+    insertTrade(trade);
 
     this.logger.info(`[PAPER] ${trade.side} ${trade.amount.toFixed(6)} @ $${trade.price.toFixed(2)} = $${trade.valueUSD.toFixed(2)} (slippage: ${trade.slippage?.toFixed(3)}%)`);
 
-    // 更新持仓
     this.updatePosition(trade);
     this.riskManager.recordTrade(trade.pair);
 
@@ -203,14 +430,13 @@ export class OrderManager {
   }
 
   /**
-   * 根据交易更新持仓
+   * Update position based on a trade (legacy).
    */
   private updatePosition(trade: Trade): void {
     const existingPosition = getPositionByPair(trade.pair);
 
     if (trade.side === 'BUY') {
       if (existingPosition) {
-        // 加仓: 计算平均成本
         const totalAmount = existingPosition.amount + trade.amount;
         const totalCost = existingPosition.entryPrice * existingPosition.amount + trade.price * trade.amount;
         const avgPrice = totalCost / totalAmount;
@@ -227,7 +453,6 @@ export class OrderManager {
         };
         upsertPosition(position);
       } else {
-        // 新开仓
         const stopLoss = this.riskManager.calculateStopLoss(trade.price, 'LONG');
         const takeProfit = this.riskManager.calculateTakeProfit(trade.price, 'LONG');
 
@@ -254,11 +479,9 @@ export class OrderManager {
       }
     } else if (trade.side === 'SELL' && existingPosition) {
       if (trade.amount >= existingPosition.amount * 0.99) {
-        // 全部平仓
         closePosition(existingPosition.id);
         this.logger.info(`Position closed: ${trade.pair}, PnL: $${((trade.price - existingPosition.entryPrice) * existingPosition.amount).toFixed(2)}`);
       } else {
-        // 部分平仓
         const remainingAmount = existingPosition.amount - trade.amount;
         const position: Position = {
           ...existingPosition,
@@ -271,7 +494,6 @@ export class OrderManager {
         upsertPosition(position);
       }
     } else if (trade.side === 'SELL' && !existingPosition) {
-      // Open SHORT position (CEX or margin-enabled exchanges)
       const stopLoss = this.riskManager.calculateStopLoss(trade.price, 'SHORT');
       const takeProfit = this.riskManager.calculateTakeProfit(trade.price, 'SHORT');
 
@@ -300,5 +522,9 @@ export class OrderManager {
 
   private generateTradeId(): string {
     return crypto.randomUUID();
+  }
+
+  private sleep(ms: number): Promise<void> {
+    return new Promise(resolve => setTimeout(resolve, ms));
   }
 }

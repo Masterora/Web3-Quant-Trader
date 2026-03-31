@@ -22,4 +22,12 @@ module.exports = {
     'prefer-const': 'warn',
   },
   ignorePatterns: ['dist/', 'node_modules/', 'dashboard/', '*.js'],
+  overrides: [
+    {
+      files: ['src/__tests__/**/*.ts'],
+      rules: {
+        '@typescript-eslint/no-var-requires': 'off',
+      },
+    },
+  ],
 };

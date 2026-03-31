@@ -27,7 +27,7 @@ export class RSIStrategy extends BaseStrategy {
     return this.period + 10;
   }
 
-  analyze(candles: Candle[], pair: string, currentPrice: number): TradeSignal {
+  async analyze(candles: Candle[], pair: string, currentPrice: number): Promise<TradeSignal> {
     const closes = this.getCloses(candles);
     const rsiValues = calcRSI(closes, this.period);
     const recentRSI = lastNValid(rsiValues, 3);

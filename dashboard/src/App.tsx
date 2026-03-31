@@ -1,10 +1,10 @@
-import { useState } from 'react';
+import { Routes, Route, NavLink } from 'react-router-dom';
 import { useWebSocket } from './hooks/useWebSocket';
 import { OverviewPage } from './pages/Overview';
 import { BacktestPage } from './pages/Backtest';
+import { BacktestComparePage } from './pages/BacktestCompare';
 import { StrategiesPage } from './pages/Strategies';
-
-type Page = 'overview' | 'backtest' | 'strategies';
+import { PairDetailPage } from './pages/PairDetail';
 
 function formatUptime(ms: number): string {
   const s = Math.floor(ms / 1000);
@@ -16,7 +16,6 @@ function formatUptime(ms: number): string {
 
 export default function App() {
   const { data, connected } = useWebSocket();
-  const [page, setPage] = useState<Page>('overview');
 
   const mode = (data?.mode || 'paper').toUpperCase();
 
@@ -35,22 +34,26 @@ export default function App() {
         </div>
       </div>
 
-      <div className="nav">
-        <button className={page === 'overview' ? 'active' : ''} onClick={() => setPage('overview')}>
+      <nav className="nav">
+        <NavLink to="/" end>
           Overview
-        </button>
-        <button className={page === 'backtest' ? 'active' : ''} onClick={() => setPage('backtest')}>
+        </NavLink>
+        <NavLink to="/backtest">
           Backtest
-        </button>
-        <button className={page === 'strategies' ? 'active' : ''} onClick={() => setPage('strategies')}>
+        </NavLink>
+        <NavLink to="/strategies">
           Strategies
-        </button>
-      </div>
+        </NavLink>
+      </nav>
 
       <div className="content">
-        {page === 'overview' && <OverviewPage data={data} />}
-        {page === 'backtest' && <BacktestPage />}
-        {page === 'strategies' && <StrategiesPage />}
+        <Routes>
+          <Route path="/" element={<OverviewPage data={data} />} />
+          <Route path="/backtest" element={<BacktestPage />} />
+          <Route path="/backtest/compare" element={<BacktestComparePage />} />
+          <Route path="/strategies" element={<StrategiesPage />} />
+          <Route path="/pair/:pair" element={<PairDetailPage />} />
+        </Routes>
       </div>
     </div>
   );

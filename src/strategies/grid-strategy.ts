@@ -29,7 +29,7 @@ export class GridStrategy extends BaseStrategy {
     return 50;
   }
 
-  analyze(candles: Candle[], pair: string, currentPrice: number): TradeSignal {
+  async analyze(candles: Candle[], pair: string, currentPrice: number): Promise<TradeSignal> {
     // 初始化或更新网格
     let gridLevels = this.grids.get(pair);
     if (!gridLevels || gridLevels.length === 0) {

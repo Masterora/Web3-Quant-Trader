@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom';
 import type { DashboardData } from '../hooks/useWebSocket';
 
 function fmt(n: number | undefined | null): string {
@@ -58,7 +59,7 @@ export function OverviewPage({ data }: { data: DashboardData | null }) {
               return (
                 <div className="price-item" key={pair}>
                   <div>
-                    <div className="pair">{pair}</div>
+                    <Link to={`/pair/${encodeURIComponent(pair)}`} className="pair" style={{ color: 'var(--blue)' }}>{pair}</Link>
                     <span className={sigClass}>{sig?.signal || 'WAIT'}</span>
                     <div className="strength-bar">
                       <div
@@ -90,7 +91,7 @@ export function OverviewPage({ data }: { data: DashboardData | null }) {
               <tbody>
                 {data.positions?.map((p: any, i: number) => (
                   <tr key={i}>
-                    <td style={{ color: 'var(--blue)' }}>{p.pair}</td>
+                    <td><Link to={`/pair/${encodeURIComponent(p.pair)}`} style={{ color: 'var(--blue)' }}>{p.pair}</Link></td>
                     <td className="positive">{p.side}</td>
                     <td>${fmt(p.entryPrice)}</td>
                     <td>${fmt(p.currentPrice)}</td>
@@ -121,7 +122,7 @@ export function OverviewPage({ data }: { data: DashboardData | null }) {
               {data.recentTrades?.slice(0, 30).map((t: any, i: number) => (
                 <tr key={i}>
                   <td>{timeAgo(t.timestamp)}</td>
-                  <td style={{ color: 'var(--blue)' }}>{t.pair}</td>
+                  <td><Link to={`/pair/${encodeURIComponent(t.pair)}`} style={{ color: 'var(--blue)' }}>{t.pair}</Link></td>
                   <td className={t.side === 'BUY' ? 'signal-buy' : 'signal-sell'}>{t.side}</td>
                   <td>${fmt(t.price)}</td>
                   <td>{Number(t.amount).toFixed(4)}</td>

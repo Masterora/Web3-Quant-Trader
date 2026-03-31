@@ -24,6 +24,14 @@ export enum Events {
   // Portfolio
   SNAPSHOT_CREATED  = 'snapshot:created',
 
+  // Order Lifecycle
+  ORDER_CREATED     = 'order:created',
+  ORDER_SUBMITTED   = 'order:submitted',
+  ORDER_FILLED      = 'order:filled',
+  ORDER_FAILED      = 'order:failed',
+  ORDER_CANCELLED   = 'order:cancelled',
+  ORDER_EXPIRED     = 'order:expired',
+
   // Engine Lifecycle
   ENGINE_STARTED    = 'engine:started',
   ENGINE_STOPPED    = 'engine:stopped',
@@ -87,4 +95,16 @@ export interface ErrorPayload {
   source: string;
   message: string;
   error?: Error;
+}
+
+export interface OrderEventPayload {
+  orderId: string;
+  pair: string;
+  side: 'BUY' | 'SELL';
+  type: 'MARKET' | 'LIMIT';
+  status: string;
+  price: number;
+  amount: number;
+  filledAmount: number;
+  timestamp: number;
 }

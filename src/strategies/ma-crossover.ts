@@ -27,7 +27,7 @@ export class MACrossoverStrategy extends BaseStrategy {
     return this.longPeriod + 5;
   }
 
-  analyze(candles: Candle[], pair: string, currentPrice: number): TradeSignal {
+  async analyze(candles: Candle[], pair: string, currentPrice: number): Promise<TradeSignal> {
     const closes = this.getCloses(candles);
 
     // 计算EMA

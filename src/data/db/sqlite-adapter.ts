@@ -3,6 +3,7 @@ import path from 'path';
 import fs from 'fs';
 import { getLogger } from '../../utils/logger';
 import type { Candle, Trade, Position, PortfolioSnapshot } from '../../utils/types';
+import type { ExchangeOrder } from '../../exchanges/interfaces';
 import type { IDatabase, RiskState, SignalRecord, DailyStats, GridOrder } from './interface';
 
 /**
@@ -41,29 +42,45 @@ export class SqliteAdapter implements IDatabase {
 
   close(): void {
     if (this.saveTimer) clearInterval(this.saveTimer);
-    if (this.db && this.dbPath) {
-      try {
-        const data = this.db.export();
-        fs.writeFileSync(this.dbPath, Buffer.from(data));
-      } catch (err) {
-        this.logger.error(`DB final save failed: ${err}`);
-      }
-    }
+    this.save();
     if (this.db) {
       this.db.close();
       this.db = null;
     }
   }
 
+  transaction(fn: () => void): void {
+    const db = this.getDb();
+    db.run('BEGIN');
+    try {
+      fn();
+      db.run('COMMIT');
+    } catch (err) {
+      db.run('ROLLBACK');
+      throw err;
+    }
+  }
+
+  saveToDisk(): void {
+    this.save();
+  }
+
   private save(): void {
     if (!this.db || !this.dbPath) return;
     try {
       const data = this.db.export();
-      fs.writeFile(this.dbPath, Buffer.from(data), (err) => {
-        if (err) this.logger.error(`DB save failed: ${err}`);
-      });
+      const tmpPath = `${this.dbPath}.tmp`;
+      fs.writeFileSync(tmpPath, Buffer.from(data));
+      try {
+        fs.renameSync(tmpPath, this.dbPath);
+      } catch {
+        // On Windows, rename can fail with EPERM if the target is briefly locked.
+        // Fall back to copy + delete.
+        fs.copyFileSync(tmpPath, this.dbPath);
+        try { fs.unlinkSync(tmpPath); } catch { /* ignore cleanup error */ }
+      }
     } catch (err) {
-      this.logger.error(`DB export failed: ${err}`);
+      this.logger.error(`DB save failed: ${err}`);
     }
   }
 
@@ -160,6 +177,16 @@ export class SqliteAdapter implements IDatabase {
     db.run(`CREATE TABLE IF NOT EXISTS risk_state (
       key TEXT PRIMARY KEY, value_json TEXT NOT NULL, updated_at INTEGER NOT NULL
     )`);
+
+    db.run(`CREATE TABLE IF NOT EXISTS orders (
+      id TEXT PRIMARY KEY, pair TEXT NOT NULL, exchange TEXT NOT NULL, side TEXT NOT NULL,
+      type TEXT NOT NULL, status TEXT NOT NULL, price REAL, amount REAL NOT NULL,
+      filled_amount REAL DEFAULT 0, filled_price REAL, fee REAL DEFAULT 0,
+      fee_asset TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+      external_id TEXT, tx_hash TEXT, metadata_json TEXT
+    )`);
+    db.run(`CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status)`);
+    db.run(`CREATE INDEX IF NOT EXISTS idx_orders_pair ON orders(pair)`);
   }
 
   // ---- Candles ----
@@ -391,5 +418,69 @@ export class SqliteAdapter implements IDatabase {
     } catch {
       return null;
     }
+  }
+
+  // ---- Orders (v3 — unified exchange orders) ----
+
+  insertOrder(order: ExchangeOrder): void {
+    this.run(
+      `INSERT OR REPLACE INTO orders (id, pair, exchange, side, type, status, price, amount, filled_amount, filled_price, fee, fee_asset, created_at, updated_at, external_id, tx_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [order.id, order.pair, order.exchange, order.side, order.type, order.status, order.price, order.amount, order.filledAmount, order.filledPrice, order.fee, order.feeAsset, order.createdAt, order.updatedAt, order.externalId ?? null, order.txHash ?? null]
+    );
+  }
+
+  updateOrder(id: string, updates: Partial<ExchangeOrder>): void {
+    const sets: string[] = [];
+    const params: any[] = [];
+    const fieldMap: Record<string, string> = {
+      status: 'status', price: 'price', amount: 'amount',
+      filledAmount: 'filled_amount', filledPrice: 'filled_price',
+      fee: 'fee', feeAsset: 'fee_asset', updatedAt: 'updated_at',
+      externalId: 'external_id', txHash: 'tx_hash',
+    };
+    for (const [key, col] of Object.entries(fieldMap)) {
+      if ((updates as any)[key] !== undefined) {
+        sets.push(`${col} = ?`);
+        params.push((updates as any)[key]);
+      }
+    }
+    if (sets.length === 0) return;
+    params.push(id);
+    this.run(`UPDATE orders SET ${sets.join(', ')} WHERE id = ?`, params);
+  }
+
+  getOrder(id: string): ExchangeOrder | null {
+    const row = this.queryOne('SELECT * FROM orders WHERE id = ?', [id]);
+    return row ? this.mapRowToOrder(row) : null;
+  }
+
+  getOrdersByStatus(statuses: string[]): ExchangeOrder[] {
+    if (statuses.length === 0) return [];
+    const placeholders = statuses.map(() => '?').join(', ');
+    return this.queryAll(
+      `SELECT * FROM orders WHERE status IN (${placeholders}) ORDER BY created_at DESC`,
+      statuses
+    ).map(this.mapRowToOrder);
+  }
+
+  private mapRowToOrder(row: any): ExchangeOrder {
+    return {
+      id: row.id,
+      exchange: row.exchange,
+      pair: row.pair,
+      side: row.side,
+      type: row.type,
+      status: row.status,
+      price: row.price ?? 0,
+      amount: row.amount,
+      filledAmount: row.filled_amount ?? 0,
+      filledPrice: row.filled_price ?? 0,
+      fee: row.fee ?? 0,
+      feeAsset: row.fee_asset ?? '',
+      externalId: row.external_id ?? undefined,
+      txHash: row.tx_hash ?? undefined,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
   }
 }

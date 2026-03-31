@@ -25,7 +25,7 @@ export class BollingerStrategy extends BaseStrategy {
     return this.period + 10;
   }
 
-  analyze(candles: Candle[], pair: string, currentPrice: number): TradeSignal {
+  async analyze(candles: Candle[], pair: string, currentPrice: number): Promise<TradeSignal> {
     const closes = this.getCloses(candles);
     const bb = bollingerBands(closes, this.period, this.stdDev);
 

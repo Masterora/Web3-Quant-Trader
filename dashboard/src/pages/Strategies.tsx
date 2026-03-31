@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { Link } from 'react-router-dom';
 import { useApi } from '../hooks/useApi';
 
 export function StrategiesPage() {
@@ -47,7 +48,7 @@ export function StrategiesPage() {
               <tbody>
                 {config?.tradingPairs?.map((p: any) => (
                   <tr key={p.name}>
-                    <td style={{ color: 'var(--blue)' }}>{p.name}</td>
+                    <td><Link to={`/pair/${encodeURIComponent(p.name)}`} style={{ color: 'var(--blue)' }}>{p.name}</Link></td>
                     <td>{p.strategy}</td>
                     <td>{p.network}</td>
                     <td>{p.dex}</td>

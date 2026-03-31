@@ -52,7 +52,7 @@ export class CombinedStrategy extends BaseStrategy {
     return max;
   }
 
-  analyze(candles: Candle[], pair: string, currentPrice: number): TradeSignal {
+  async analyze(candles: Candle[], pair: string, currentPrice: number): Promise<TradeSignal> {
     const signals: { name: string; signal: TradeSignal; weight: number }[] = [];
     let totalWeight = 0;
     let buyScore = 0;
@@ -60,7 +60,7 @@ export class CombinedStrategy extends BaseStrategy {
 
     for (const [name, { strategy, weight }] of this.strategies) {
       try {
-        const signal = strategy.analyze(candles, pair, currentPrice);
+        const signal = await strategy.analyze(candles, pair, currentPrice);
         signals.push({ name, signal, weight });
         totalWeight += weight;
 

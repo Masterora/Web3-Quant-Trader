@@ -1,12 +1,18 @@
 import express from 'express';
 import http from 'http';
+import path from 'path';
+import fs from 'fs';
 import { WebSocketServer, WebSocket } from 'ws';
 import { getLogger } from '../utils/logger';
 import { getConfig } from '../config';
 import { TradingEngine } from '../engine/trading-engine';
 import { getRecentTrades, getOpenPositions, getRecentSignals, getSnapshots, getDailyStats, getCandles } from '../data/database';
-import { BacktestEngine } from '../backtest';
-import { Events } from '../core/events';
+import { BacktestEngine, WalkForwardEngine, ParameterOptimizer } from '../backtest';
+import type { WalkForwardConfig, OptimizerConfig } from '../backtest';
+import { Events, TradePayload, SignalPayload, RiskAlertPayload, OrderEventPayload, PositionPayload } from '../core/events';
+import { MetricsCollector } from './metrics-collector';
+import { createHealthRouter } from './health';
+import type { WsEvent } from '../shared/types';
 
 /**
  * 内嵌 Web Dashboard - 实时监控面板
@@ -19,10 +25,49 @@ export class Dashboard {
   private logger = getLogger();
   private wsClients: Set<WebSocket> = new Set();
   private broadcastTimer: NodeJS.Timeout | null = null;
+  private metricsCollector: MetricsCollector;
+  private eventUnsubscribers: (() => void)[] = [];
 
   constructor(engine: TradingEngine) {
     this.engine = engine;
+    this.metricsCollector = new MetricsCollector();
     this.setupRoutes();
+
+    // Subscribe metrics collector to EventBus if available
+    const eventBus = this.engine.getEventBus();
+    if (eventBus) {
+      this.metricsCollector.subscribe(eventBus);
+    }
+  }
+
+  getMetricsCollector(): MetricsCollector {
+    return this.metricsCollector;
+  }
+
+  /**
+   * Returns the WebSocketServer instance (used by WsNotificationChannel).
+   */
+  getWss(): WebSocketServer | null {
+    return this.wss;
+  }
+
+  /**
+   * Returns the set of connected WebSocket clients.
+   */
+  getWsClients(): Set<WebSocket> {
+    return this.wsClients;
+  }
+
+  /**
+   * Broadcast a typed WsEvent to all connected clients.
+   */
+  broadcastEvent(event: WsEvent): void {
+    const data = JSON.stringify(event);
+    for (const ws of this.wsClients) {
+      try {
+        if (ws.readyState === WebSocket.OPEN) ws.send(data);
+      } catch { this.wsClients.delete(ws); }
+    }
   }
 
   async start(): Promise<void> {
@@ -46,15 +91,146 @@ export class Dashboard {
       this.sendFullState(ws);
     });
 
-    // Broadcast updates periodically
-    this.broadcastTimer = setInterval(() => this.broadcast(), config.dashboard.refreshInterval * 1000);
+    // Broadcast full state periodically (every 30s)
+    this.broadcastTimer = setInterval(() => this.broadcast(), 30_000);
 
-    // Wire EventBus to WebSocket for real-time push
+    // Wire EventBus to WebSocket for granular real-time push
     const eventBus = this.engine.getEventBus();
     if (eventBus) {
-      eventBus.on(Events.TRADE_EXECUTED, () => this.broadcast());
-      eventBus.on(Events.SIGNAL_GENERATED, () => this.broadcast());
-      eventBus.on(Events.RISK_ALERT, () => this.broadcast());
+      this.eventUnsubscribers.push(
+        eventBus.on(Events.TRADE_EXECUTED, (payload: TradePayload) => {
+          this.broadcastEvent({
+            type: 'trade',
+            trade: {
+              id: payload.id,
+              pair: payload.pair,
+              side: payload.side,
+              price: payload.price,
+              amount: payload.amount,
+              valueUSD: payload.valueUSD,
+              strategy: payload.strategy,
+              txHash: payload.txHash,
+            },
+          });
+        }),
+      );
+
+      this.eventUnsubscribers.push(
+        eventBus.on(Events.SIGNAL_GENERATED, (payload: SignalPayload) => {
+          this.broadcastEvent({
+            type: 'signal',
+            signal: {
+              signal: payload.signal,
+              strength: payload.strength,
+              strategy: payload.strategy,
+              pair: payload.pair,
+              price: payload.price,
+              timestamp: Date.now(),
+              reason: payload.reason,
+            },
+          });
+        }),
+      );
+
+      this.eventUnsubscribers.push(
+        eventBus.on(Events.RISK_ALERT, (payload: RiskAlertPayload) => {
+          this.broadcastEvent({
+            type: 'risk_alert',
+            level: payload.type,
+            message: payload.message,
+            timestamp: Date.now(),
+          });
+        }),
+      );
+
+      // Order lifecycle events
+      const orderEvents = [
+        Events.ORDER_CREATED,
+        Events.ORDER_SUBMITTED,
+        Events.ORDER_FILLED,
+        Events.ORDER_FAILED,
+        Events.ORDER_CANCELLED,
+        Events.ORDER_EXPIRED,
+      ];
+
+      for (const orderEvent of orderEvents) {
+        this.eventUnsubscribers.push(
+          eventBus.on(orderEvent, (payload: OrderEventPayload) => {
+            this.broadcastEvent({
+              type: 'order',
+              orderId: payload.orderId,
+              status: payload.status,
+              details: {
+                pair: payload.pair,
+                side: payload.side,
+                type: payload.type,
+                price: payload.price,
+                amount: payload.amount,
+                filledAmount: payload.filledAmount,
+                timestamp: payload.timestamp,
+              },
+            });
+          }),
+        );
+      }
+
+      // Position lifecycle events
+      this.eventUnsubscribers.push(
+        eventBus.on(Events.POSITION_OPENED, (payload: PositionPayload) => {
+          this.broadcastEvent({
+            type: 'position',
+            action: 'opened',
+            position: {
+              id: payload.id,
+              pair: payload.pair,
+              side: payload.side,
+              entryPrice: payload.entryPrice,
+              currentPrice: payload.currentPrice,
+              amount: payload.amount,
+              pnlPercent: payload.pnlPercent,
+              reason: payload.reason,
+            },
+          });
+        }),
+      );
+
+      this.eventUnsubscribers.push(
+        eventBus.on(Events.POSITION_CLOSED, (payload: PositionPayload) => {
+          this.broadcastEvent({
+            type: 'position',
+            action: 'closed',
+            position: {
+              id: payload.id,
+              pair: payload.pair,
+              side: payload.side,
+              entryPrice: payload.entryPrice,
+              currentPrice: payload.currentPrice,
+              amount: payload.amount,
+              pnlPercent: payload.pnlPercent,
+              reason: payload.reason,
+            },
+          });
+        }),
+      );
+
+      this.eventUnsubscribers.push(
+        eventBus.on(Events.POSITION_UPDATED, (payload: PositionPayload) => {
+          this.broadcastEvent({
+            type: 'position',
+            action: 'updated',
+            position: {
+              id: payload.id,
+              pair: payload.pair,
+              side: payload.side,
+              entryPrice: payload.entryPrice,
+              currentPrice: payload.currentPrice,
+              amount: payload.amount,
+              pnlPercent: payload.pnlPercent,
+              reason: payload.reason,
+            },
+          });
+        }),
+      );
     }
 
     this.server.listen(port, () => {
@@ -64,12 +240,18 @@ export class Dashboard {
 
   stop(): void {
     if (this.broadcastTimer) clearInterval(this.broadcastTimer);
+    for (const unsub of this.eventUnsubscribers) unsub();
+    this.eventUnsubscribers = [];
     for (const ws of this.wsClients) ws.close();
     this.wss?.close();
     this.server?.close();
   }
 
   private setupRoutes(): void {
+    // Mount health and metrics endpoints (no auth required)
+    const healthRouter = createHealthRouter(this.metricsCollector);
+    this.app.use(healthRouter);
+
     // Simple password auth middleware
     const password = process.env.DASHBOARD_PASSWORD;
     if (password) {
@@ -101,6 +283,10 @@ export class Dashboard {
 
     this.app.get('/api/trades', (_, res) => {
       res.json(getRecentTrades(200));
+    });
+
+    this.app.get('/api/trades/:pair', (req, res) => {
+      res.json(getRecentTrades(200, req.params.pair));
     });
 
     this.app.get('/api/positions', (_, res) => {
@@ -204,11 +390,131 @@ export class Dashboard {
       }
     });
 
-    // Main page
-    this.app.get('/', (_, res) => {
-      res.setHeader('Content-Type', 'text/html');
-      res.send(DASHBOARD_HTML);
+    // v3: Walk-Forward Analysis endpoint
+    this.app.post('/api/walk-forward', async (req, res) => {
+      try {
+        const {
+          pair,
+          strategy: strategyName,
+          trainDays = 60,
+          testDays = 20,
+          stepDays = 10,
+          initialCapital = 10000,
+        } = req.body;
+
+        if (!pair || !strategyName) {
+          return res.status(400).json({ error: 'pair and strategy are required' });
+        }
+
+        const registry = this.engine.getStrategyRegistry();
+        const strategies = this.engine.getStrategies();
+        const strategy = registry?.has(strategyName) ? registry.get(strategyName) : strategies.get(strategyName);
+
+        if (!strategy) {
+          return res.status(400).json({ error: `Unknown strategy: ${strategyName}` });
+        }
+
+        const totalDays = trainDays + testDays + stepDays * 5; // load enough data
+        const candles = getCandles(pair, '15m', totalDays * 96);
+        if (candles.length < strategy.getMinCandlesRequired()) {
+          return res.status(400).json({ error: `Insufficient candle data: ${candles.length} (need ${strategy.getMinCandlesRequired()})` });
+        }
+
+        const wfConfig: WalkForwardConfig = {
+          trainDays,
+          testDays,
+          stepDays,
+          strategy: strategyName,
+          pair,
+          initialCapital,
+        };
+
+        const wfEngine = new WalkForwardEngine();
+        const result = await wfEngine.run(candles, strategy, wfConfig);
+
+        res.json(result);
+      } catch (err) {
+        this.logger.error(`Walk-forward API error: ${err}`);
+        res.status(500).json({ error: String(err) });
+      }
     });
+
+    // v3: Parameter Optimization endpoint
+    this.app.post('/api/optimize', async (req, res) => {
+      try {
+        const {
+          pair,
+          strategy: strategyName,
+          days = 30,
+          initialCapital = 10000,
+          parameters,
+          objective = 'sharpe',
+        } = req.body;
+
+        if (!pair || !strategyName) {
+          return res.status(400).json({ error: 'pair and strategy are required' });
+        }
+
+        if (!parameters || !Array.isArray(parameters) || parameters.length === 0) {
+          return res.status(400).json({ error: 'parameters array is required' });
+        }
+
+        const registry = this.engine.getStrategyRegistry();
+        const strategies = this.engine.getStrategies();
+        const strategy = registry?.has(strategyName) ? registry.get(strategyName) : strategies.get(strategyName);
+
+        if (!strategy) {
+          return res.status(400).json({ error: `Unknown strategy: ${strategyName}` });
+        }
+
+        const candles = getCandles(pair, '15m', days * 96);
+        if (candles.length < strategy.getMinCandlesRequired()) {
+          return res.status(400).json({ error: `Insufficient candle data: ${candles.length} (need ${strategy.getMinCandlesRequired()})` });
+        }
+
+        const optConfig: OptimizerConfig = {
+          strategy: strategyName,
+          pair,
+          days,
+          initialCapital,
+          parameters,
+          objective,
+        };
+
+        const optimizer = new ParameterOptimizer();
+        const result = await optimizer.run(candles, strategy, optConfig);
+
+        res.json(result);
+      } catch (err) {
+        this.logger.error(`Optimizer API error: ${err}`);
+        res.status(500).json({ error: String(err) });
+      }
+    });
+
+    // Main page
+    // Serve built Vite dashboard (SPA) if it exists, otherwise fall back to embedded HTML
+    const distDir = path.resolve(__dirname, '../../dist/dashboard');
+    const distIndex = path.join(distDir, 'index.html');
+
+    if (fs.existsSync(distIndex)) {
+      // Serve static assets from the Vite build output
+      this.app.use(express.static(distDir, { index: false }));
+
+      // SPA fallback: serve index.html for any non-API, non-static route
+      this.app.get('*', (req, res) => {
+        // Don't intercept API routes (already handled above)
+        if (req.path.startsWith('/api/') || req.path.startsWith('/health') || req.path.startsWith('/metrics')) {
+          return res.status(404).json({ error: 'Not found' });
+        }
+        res.sendFile(distIndex);
+      });
+    } else {
+      // Fallback: serve embedded HTML dashboard
+      this.app.get('/', (_, res) => {
+        res.setHeader('Content-Type', 'text/html');
+        res.send(DASHBOARD_HTML);
+      });
+    }
   }
 
   private getStatus(): any {
@@ -241,7 +547,7 @@ export class Dashboard {
   }
 
   private broadcast(): void {
-    const data = JSON.stringify({ type: 'update', data: this.getStatus() });
+    const data = JSON.stringify({ type: 'full', data: this.getStatus() });
     for (const ws of this.wsClients) {
       try {
         if (ws.readyState === WebSocket.OPEN) ws.send(data);

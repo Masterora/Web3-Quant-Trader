@@ -84,7 +84,7 @@ export class WhaleStrategy extends BaseStrategy {
     return 50;
   }
 
-  analyze(candles: Candle[], pair: string, currentPrice: number): TradeSignal {
+  async analyze(candles: Candle[], pair: string, currentPrice: number): Promise<TradeSignal> {
     try {
       if (candles.length < this.getMinCandlesRequired()) {
         return this.createSignal('HOLD', 0, pair, currentPrice,

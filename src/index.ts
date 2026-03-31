@@ -4,6 +4,8 @@ dotenv.config();
 import { loadConfig } from './config';
 import { initLogger, getLogger } from './utils/logger';
 import { initDatabase, closeDatabase } from './data/database';
+import { setDatabaseInstance } from './data/database';
+import { SqliteAdapter } from './data/db/sqlite-adapter';
 import { TradingEngine } from './engine/trading-engine';
 import { Dashboard } from './web/dashboard';
 import { Container, TOKENS, EventBus } from './core';
@@ -50,10 +52,18 @@ async function main(): Promise<void> {
   await initDatabase();
   logger.info('Database initialized');
 
+  // v3: Initialize SqliteAdapter with atomic persistence
+  const dbAdapter = new SqliteAdapter('data/trader.db');
+  await dbAdapter.initialize();
+  setDatabaseInstance(dbAdapter);
+
   // ---- v2: Initialize core modules ----
 
   // DI Container
   const container = new Container();
+
+  // Register database adapter
+  container.register(TOKENS.Database, () => dbAdapter);
 
   // Event Bus
   const eventBus = new EventBus();

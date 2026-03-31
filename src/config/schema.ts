@@ -76,6 +76,11 @@ export const CombinedConfigSchema = z.object({
   timeframe: z.string().default('5m'),
 });
 
+export const MLConfigSchema = z.object({
+  modelPath: z.string().optional(),
+  featureSubset: z.array(z.string()).optional(),
+});
+
 export const StrategiesConfigSchema = z.object({
   ma_crossover: MACrossoverConfigSchema.optional(),
   rsi: RSIConfigSchema.optional(),
@@ -83,6 +88,7 @@ export const StrategiesConfigSchema = z.object({
   bollinger: BollingerConfigSchema.optional(),
   grid: GridConfigSchema.optional(),
   combined: CombinedConfigSchema.optional(),
+  ml: MLConfigSchema.optional(),
 }).transform(val => ({
   ma_crossover: val.ma_crossover ?? { shortPeriod: 9, longPeriod: 21, signalStrength: 0.6, timeframe: '5m' },
   rsi: val.rsi ?? { period: 14, overbought: 70, oversold: 30, timeframe: '5m' },
@@ -90,6 +96,7 @@ export const StrategiesConfigSchema = z.object({
   bollinger: val.bollinger ?? { period: 20, stdDev: 2, timeframe: '5m' },
   grid: val.grid ?? { gridCount: 10, upperPrice: 0, lowerPrice: 0, autoRange: true, autoRangePercent: 5, timeframe: '15m' },
   combined: val.combined ?? { strategies: [], threshold: 0.6, timeframe: '5m' },
+  ml: val.ml ?? {},
 }));
 
 // ---- Risk Management ----
@@ -147,10 +154,31 @@ export const DashboardConfigSchema = z.object({
   refreshInterval: z.number().positive().default(5),
 });
 
+// ---- Exchange Credentials Config ----
+export const BinanceFuturesConfigSchema = z.object({
+  apiKey: z.string(),
+  apiSecret: z.string(),
+  testnet: z.boolean().default(false),
+  defaultLeverage: z.number().int().min(1).max(125).default(1),
+});
+
+export const OkxConfigSchema = z.object({
+  apiKey: z.string(),
+  apiSecret: z.string(),
+  passphrase: z.string(),
+  testnet: z.boolean().default(false),
+});
+
+export const ExchangesConfigSchema = z.object({
+  binance_futures: BinanceFuturesConfigSchema.optional(),
+  okx: OkxConfigSchema.optional(),
+}).optional();
+
 // ---- Root Config ----
 export const AppConfigSchema = z.object({
   mode: z.enum(['live', 'paper', 'backtest']).default('paper'),
   networks: z.record(z.string(), NetworkConfigSchema).default({}),
+  exchanges: ExchangesConfigSchema,
   tradingPairs: z.array(TradingPairConfigSchema).default([]),
   strategies: StrategiesConfigSchema.optional().transform(val => val ?? {
     ma_crossover: { shortPeriod: 9, longPeriod: 21, signalStrength: 0.6, timeframe: '5m' },
@@ -159,6 +187,7 @@ export const AppConfigSchema = z.object({
     bollinger: { period: 20, stdDev: 2, timeframe: '5m' },
     grid: { gridCount: 10, upperPrice: 4000, lowerPrice: 3000, autoRange: true, autoRangePercent: 5, timeframe: '15m' },
     combined: { strategies: [], threshold: 0.6, timeframe: '5m' },
+    ml: {},
   }),
   riskManagement: RiskManagementConfigSchema.optional().transform(val => val ?? {
     maxPositionPercent: 30, maxTotalExposure: 80, stopLossPercent: 5, takeProfitPercent: 10,
@@ -190,7 +219,11 @@ export type BollingerConfig = z.infer<typeof BollingerConfigSchema>;
 export type GridConfig = z.infer<typeof GridConfigSchema>;
 export type CombinedStrategyEntry = z.infer<typeof CombinedStrategyEntrySchema>;
 export type CombinedConfig = z.infer<typeof CombinedConfigSchema>;
+export type MLConfig = z.infer<typeof MLConfigSchema>;
 export type StrategiesConfig = z.output<typeof StrategiesConfigSchema>;
+export type BinanceFuturesConfig = z.infer<typeof BinanceFuturesConfigSchema>;
+export type OkxConfig = z.infer<typeof OkxConfigSchema>;
+export type ExchangesConfig = z.infer<typeof ExchangesConfigSchema>;
 export type RiskManagementConfig = z.infer<typeof RiskManagementConfigSchema>;
 export type DataCollectionConfig = z.infer<typeof DataCollectionConfigSchema>;
 export type NotificationChannelConfig = z.infer<typeof NotificationChannelConfigSchema>;

@@ -1,6 +1,7 @@
 import { ethers } from 'ethers';
 import { getLogger } from '../utils/logger';
 import { IDexAdapter } from '../dex/dex-interface';
+import { IUnifiedExchangeAdapter, UnifiedExchangeFactory } from './interfaces';
 
 /**
  * Generalized exchange adapter interface.
@@ -23,10 +24,21 @@ export type ExchangeAdapterFactory = (
 
 /**
  * Exchange Registry - Plugin-based exchange adapter management.
+ *
+ * Supports two factory types:
+ * 1. Legacy `ExchangeAdapterFactory` (network + provider based) via register()/create()
+ * 2. Unified `UnifiedExchangeFactory` (config-only) via registerUnified()/createUnified()
+ *
+ * Both coexist; existing code continues to work while new code can use the unified path.
  */
 export class ExchangeRegistry {
   private factories = new Map<string, ExchangeAdapterFactory>();
+  private unifiedFactories = new Map<string, UnifiedExchangeFactory>();
   private logger = getLogger();
+
+  // ---------------------------------------------------------------------------
+  // Legacy factory methods
+  // ---------------------------------------------------------------------------
 
   /**
    * Register an exchange adapter factory by DEX/CEX type name.
@@ -55,24 +67,70 @@ export class ExchangeRegistry {
     return factory(network, provider, signer, config);
   }
 
+  // ---------------------------------------------------------------------------
+  // Unified factory methods (v3)
+  // ---------------------------------------------------------------------------
+
   /**
-   * List all registered adapter names.
+   * Register a unified exchange adapter factory.
+   * @param name - e.g., 'binance', 'uniswap_v2', 'jupiter'
+   * @param factory - Factory function that takes a config and returns IUnifiedExchangeAdapter
+   */
+  registerUnified(name: string, factory: UnifiedExchangeFactory): void {
+    this.unifiedFactories.set(name, factory);
+    this.logger.debug(`Unified exchange adapter registered: ${name}`);
+  }
+
+  /**
+   * Create a unified exchange adapter by name.
+   */
+  createUnified(name: string, config: Record<string, any>): IUnifiedExchangeAdapter {
+    const factory = this.unifiedFactories.get(name);
+    if (!factory) {
+      throw new Error(
+        `Unknown unified exchange adapter: ${name}. Available: ${this.listUnified().join(', ')}`,
+      );
+    }
+    return factory(config);
+  }
+
+  /**
+   * List all registered unified adapter names.
+   */
+  listUnified(): string[] {
+    return Array.from(this.unifiedFactories.keys());
+  }
+
+  /**
+   * Check if a unified adapter is registered.
+   */
+  hasUnified(name: string): boolean {
+    return this.unifiedFactories.has(name);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Common methods
+  // ---------------------------------------------------------------------------
+
+  /**
+   * List all registered adapter names (legacy).
    */
   list(): string[] {
     return Array.from(this.factories.keys());
   }
 
   /**
-   * Check if an adapter is registered.
+   * Check if an adapter is registered (legacy).
    */
   has(name: string): boolean {
     return this.factories.has(name);
   }
 
   /**
-   * Reset (for testing).
+   * Reset (for testing). Clears both legacy and unified registrations.
    */
   reset(): void {
     this.factories.clear();
+    this.unifiedFactories.clear();
   }
 }

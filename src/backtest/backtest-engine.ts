@@ -109,7 +109,7 @@ export class BacktestEngine {
         if (history.length < minCandles) continue;
 
         const currentPrice = history[history.length - 1].close;
-        const signal = strategy.analyze(history, pair, currentPrice);
+        const signal = await strategy.analyze(history, pair, currentPrice);
         signals.push(signal);
 
         // Check stop-loss/take-profit for existing position

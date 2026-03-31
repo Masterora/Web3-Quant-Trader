@@ -27,7 +27,7 @@ export class MACDStrategy extends BaseStrategy {
     return this.slowPeriod + this.signalPeriod + 5;
   }
 
-  analyze(candles: Candle[], pair: string, currentPrice: number): TradeSignal {
+  async analyze(candles: Candle[], pair: string, currentPrice: number): Promise<TradeSignal> {
     const closes = this.getCloses(candles);
     const result = calcMACD(closes, this.fastPeriod, this.slowPeriod, this.signalPeriod);
 

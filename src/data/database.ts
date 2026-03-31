@@ -3,6 +3,12 @@ import path from 'path';
 import fs from 'fs';
 import { getLogger } from '../utils/logger';
 import { Candle, Trade, Position, PortfolioSnapshot } from '../utils/types';
+import type { IDatabase } from './db/interface';
+
+// ---- v3 compatibility shim ----
+let _idb: IDatabase | null = null;
+export function setDatabaseInstance(db: IDatabase): void { _idb = db; }
+export function getDatabaseInstance(): IDatabase | null { return _idb; }
 
 let _db: SqlJsDatabase | null = null;
 let _dbPath: string = '';
@@ -207,6 +213,7 @@ function runSql(sql: string, params: any[] = []): void {
 // ---- Candle Operations ----
 
 export function insertCandle(pair: string, interval: string, candle: Candle): void {
+  if (_idb) { _idb.insertCandle(pair, interval, candle); return; }
   runSql(
     `INSERT OR REPLACE INTO candles (pair, interval, timestamp, open, high, low, close, volume) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     [pair, interval, candle.timestamp, candle.open, candle.high, candle.low, candle.close, candle.volume]
@@ -214,12 +221,14 @@ export function insertCandle(pair: string, interval: string, candle: Candle): vo
 }
 
 export function insertCandles(pair: string, interval: string, candles: Candle[]): void {
+  if (_idb) { _idb.insertCandles(pair, interval, candles); return; }
   for (const c of candles) {
     insertCandle(pair, interval, c);
   }
 }
 
 export function getCandles(pair: string, interval: string, limit: number = 500, before?: number): Candle[] {
+  if (_idb) { return _idb.getCandles(pair, interval, limit, before); }
   let sql = 'SELECT timestamp, open, high, low, close, volume FROM candles WHERE pair = ? AND interval = ?';
   const params: any[] = [pair, interval];
 
@@ -243,6 +252,7 @@ export function getCandles(pair: string, interval: string, limit: number = 500, 
 }
 
 export function getLatestCandle(pair: string, interval: string): Candle | null {
+  if (_idb) { return _idb.getLatestCandle(pair, interval); }
   const row = queryOne(
     'SELECT timestamp, open, high, low, close, volume FROM candles WHERE pair = ? AND interval = ? ORDER BY timestamp DESC LIMIT 1',
     [pair, interval]
@@ -253,6 +263,7 @@ export function getLatestCandle(pair: string, interval: string): Candle | null {
 // ---- Trade Operations ----
 
 export function insertTrade(trade: Trade): void {
+  if (_idb) { _idb.insertTrade(trade); return; }
   runSql(
     `INSERT OR REPLACE INTO trades (id, pair, network, side, price, amount, value_usd, fee, fee_token, tx_hash, strategy, signal_json, timestamp, status, slippage, gas_used, gas_price)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -264,6 +275,7 @@ export function insertTrade(trade: Trade): void {
 }
 
 export function updateTradeStatus(id: string, status: string, txHash?: string): void {
+  if (_idb) { _idb.updateTradeStatus(id, status, txHash); return; }
   if (txHash) {
     runSql('UPDATE trades SET status = ?, tx_hash = ? WHERE id = ?', [status, txHash, id]);
   } else {
@@ -272,6 +284,7 @@ export function updateTradeStatus(id: string, status: string, txHash?: string): 
 }
 
 export function getRecentTrades(limit: number = 100, pair?: string): Trade[] {
+  if (_idb) { return _idb.getRecentTrades(limit, pair); }
   let sql = 'SELECT * FROM trades';
   const params: any[] = [];
   if (pair) {
@@ -285,6 +298,7 @@ export function getRecentTrades(limit: number = 100, pair?: string): Trade[] {
 }
 
 export function getTradesToday(): Trade[] {
+  if (_idb) { return _idb.getTradesToday(); }
   const startOfDay = new Date();
   startOfDay.setUTCHours(0, 0, 0, 0);
   return queryAll('SELECT * FROM trades WHERE timestamp >= ? ORDER BY timestamp DESC', [startOfDay.getTime()]).map(mapRowToTrade);
@@ -315,6 +329,7 @@ function mapRowToTrade(row: any): Trade {
 // ---- Position Operations ----
 
 export function upsertPosition(pos: Position): void {
+  if (_idb) { _idb.upsertPosition(pos); return; }
   runSql(
     `INSERT OR REPLACE INTO positions (id, pair, network, side, entry_price, current_price, amount, value_usd,
       unrealized_pnl, unrealized_pnl_percent, stop_loss, take_profit, trailing_stop, highest_price, opened_at, strategy, status)
@@ -327,14 +342,17 @@ export function upsertPosition(pos: Position): void {
 }
 
 export function closePosition(id: string): void {
+  if (_idb) { _idb.closePosition(id); return; }
   runSql('UPDATE positions SET status = ? WHERE id = ?', ['closed', id]);
 }
 
 export function getOpenPositions(): Position[] {
+  if (_idb) { return _idb.getOpenPositions(); }
   return queryAll('SELECT * FROM positions WHERE status = ? ORDER BY opened_at DESC', ['open']).map(mapRowToPosition);
 }
 
 export function getPositionByPair(pair: string): Position | null {
+  if (_idb) { return _idb.getPositionByPair(pair); }
   const row = queryOne('SELECT * FROM positions WHERE pair = ? AND status = ? LIMIT 1', [pair, 'open']);
   return row ? mapRowToPosition(row) : null;
 }
@@ -363,6 +381,7 @@ function mapRowToPosition(row: any): Position {
 // ---- Snapshot Operations ----
 
 export function insertSnapshot(snap: PortfolioSnapshot): void {
+  if (_idb) { _idb.insertSnapshot(snap); return; }
   runSql(
     `INSERT INTO portfolio_snapshots (timestamp, total_value_usd, cash_usd, positions_value_usd,
       daily_pnl, daily_pnl_percent, total_pnl, total_pnl_percent, max_drawdown,
@@ -376,6 +395,7 @@ export function insertSnapshot(snap: PortfolioSnapshot): void {
 }
 
 export function getLatestSnapshot(): PortfolioSnapshot | null {
+  if (_idb) { return _idb.getLatestSnapshot(); }
   const row = queryOne('SELECT * FROM portfolio_snapshots ORDER BY timestamp DESC LIMIT 1');
   if (!row) return null;
   return {
@@ -396,6 +416,7 @@ export function getLatestSnapshot(): PortfolioSnapshot | null {
 }
 
 export function getSnapshots(limit: number = 1000): PortfolioSnapshot[] {
+  if (_idb) { return _idb.getSnapshots(limit); }
   return queryAll('SELECT * FROM portfolio_snapshots ORDER BY timestamp DESC LIMIT ?', [limit]).reverse().map((row: any) => ({
     timestamp: row.timestamp,
     totalValueUSD: row.total_value_usd,
@@ -416,6 +437,7 @@ export function getSnapshots(limit: number = 1000): PortfolioSnapshot[] {
 // ---- Signal Operations ----
 
 export function insertSignal(signal: { pair: string; strategy: string; signal: string; strength: number; price: number; reason: string; timestamp: number; metadata?: any }): void {
+  if (_idb) { _idb.insertSignal(signal); return; }
   runSql(
     `INSERT INTO signals (pair, strategy, signal, strength, price, reason, timestamp, metadata_json)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -424,6 +446,7 @@ export function insertSignal(signal: { pair: string; strategy: string; signal: s
 }
 
 export function getRecentSignals(limit: number = 100, pair?: string): any[] {
+  if (_idb) { return _idb.getRecentSignals(limit, pair); }
   let sql = 'SELECT * FROM signals';
   const params: any[] = [];
   if (pair) {
@@ -442,6 +465,7 @@ export function upsertDailyStats(stats: {
   tradesCount: number; winningTrades: number; losingTrades: number;
   volumeUSD: number; maxDrawdown: number; feesUSD: number;
 }): void {
+  if (_idb) { _idb.upsertDailyStats(stats); return; }
   runSql(
     `INSERT OR REPLACE INTO daily_stats (date, total_value_usd, pnl, pnl_percent, trades_count,
       winning_trades, losing_trades, volume_usd, max_drawdown, fees_usd)
@@ -453,12 +477,14 @@ export function upsertDailyStats(stats: {
 }
 
 export function getDailyStats(days: number = 30): any[] {
+  if (_idb) { return _idb.getDailyStats(days); }
   return queryAll('SELECT * FROM daily_stats ORDER BY date DESC LIMIT ?', [days]).reverse();
 }
 
 // ---- Cleanup ----
 
 export function cleanOldCandles(pair: string, interval: string, maxCount: number): void {
+  if (_idb) { _idb.cleanOldCandles(pair, interval, maxCount); return; }
   runSql(
     `DELETE FROM candles WHERE pair = ? AND interval = ? AND timestamp < (
       SELECT timestamp FROM candles WHERE pair = ? AND interval = ?
@@ -469,6 +495,9 @@ export function cleanOldCandles(pair: string, interval: string, maxCount: number
 }
 
 export function closeDatabase(): void {
+  if (_idb) {
+    _idb.close();
+  }
   if (_saveTimer) clearInterval(_saveTimer);
   // Sync save on shutdown to ensure all data is persisted
   if (_db && _dbPath) {

@@ -1,5 +1,11 @@
 import { ethers } from 'ethers';
 import { DexQuote } from '../utils/types';
+import {
+  IUnifiedExchangeAdapter,
+  ExchangeOrder,
+  PlaceOrderRequest,
+  OrderBookSnapshot,
+} from '../exchanges/interfaces';
 
 /**
  * DEX 抽象接口 - 所有 DEX 适配器须实现此接口
@@ -31,6 +37,221 @@ export interface IDexAdapter {
 
   /** 检查授权额度 */
   allowance(token: string): Promise<bigint>;
+}
+
+// ---------------------------------------------------------------------------
+// DexExchangeAdapter: wraps IDexAdapter into IUnifiedExchangeAdapter
+// ---------------------------------------------------------------------------
+
+/**
+ * A default token resolution table used by DexExchangeAdapter when
+ * translating pair strings (e.g. "WETH/USDC") to token addresses.
+ * Callers can supply their own map via the constructor.
+ */
+export interface TokenInfo {
+  address: string;
+  decimals: number;
+}
+
+/**
+ * DexExchangeAdapter wraps any IDexAdapter (+ ethers.Provider) into the
+ * IUnifiedExchangeAdapter interface so that strategies and the trading
+ * engine can interact with on-chain DEXs through the unified API.
+ */
+export class DexExchangeAdapter implements IUnifiedExchangeAdapter {
+  readonly type = 'dex' as const;
+
+  get name(): string {
+    return this.adapter.name;
+  }
+
+  constructor(
+    private adapter: IDexAdapter,
+    private provider: ethers.Provider,
+    private signer?: ethers.Wallet,
+    private tokenMap: Record<string, TokenInfo> = {},
+  ) {}
+
+  // ---------------------------------------------------------------------------
+  // Capabilities
+  // ---------------------------------------------------------------------------
+
+  supportedOrderTypes(): ('MARKET' | 'LIMIT')[] {
+    // DEXs typically only support market (immediate swap) orders
+    return ['MARKET'];
+  }
+
+  supportsShort(): boolean {
+    return false;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Price / OrderBook
+  // ---------------------------------------------------------------------------
+
+  async getPrice(pair: string): Promise<number> {
+    const { tokenA, tokenB, decimalsA, decimalsB } = this.resolvePair(pair);
+    return this.adapter.getPrice(tokenA, tokenB, decimalsA, decimalsB);
+  }
+
+  async getOrderBook(_pair: string, _depth?: number): Promise<OrderBookSnapshot> {
+    // Most on-chain DEXs do not have a traditional order book
+    throw new Error(`${this.adapter.name} DEX does not support order book queries`);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Order lifecycle
+  // ---------------------------------------------------------------------------
+
+  async placeOrder(request: PlaceOrderRequest): Promise<ExchangeOrder> {
+    if (request.type === 'LIMIT') {
+      throw new Error(`${this.adapter.name} DEX does not support LIMIT orders`);
+    }
+
+    const { tokenA, tokenB, decimalsA, decimalsB } = this.resolvePair(request.pair);
+
+    // Determine tokenIn / tokenOut based on side
+    const isBuy = request.side === 'BUY';
+    const tokenIn = isBuy ? tokenB : tokenA;
+    const tokenOut = isBuy ? tokenA : tokenB;
+    const decimalsIn = isBuy ? decimalsB : decimalsA;
+    const decimalsOut = isBuy ? decimalsA : decimalsB;
+
+    // Convert the human-readable amount to BigInt
+    const amountIn = ethers.parseUnits(request.amount.toString(), decimalsIn);
+
+    // Get a quote for slippage calculation (use 1% default slippage)
+    const quote = await this.adapter.getQuote(tokenIn, tokenOut, amountIn, decimalsIn, decimalsOut);
+    const minAmountOut = (quote.outputAmount * 99n) / 100n; // 1% slippage tolerance
+
+    const createdAt = Date.now();
+
+    try {
+      const txResponse = await this.adapter.swap(
+        tokenIn,
+        tokenOut,
+        amountIn,
+        minAmountOut,
+      );
+
+      const receipt = await txResponse.wait();
+
+      return {
+        id: `${this.adapter.name}-${txResponse.hash}`,
+        exchange: this.adapter.name,
+        pair: request.pair,
+        side: request.side,
+        type: 'MARKET',
+        status: receipt && receipt.status === 1 ? 'filled' : 'failed',
+        price: quote.price,
+        amount: request.amount,
+        filledAmount: request.amount,
+        filledPrice: quote.price,
+        fee: quote.fee,
+        feeAsset: '',
+        txHash: txResponse.hash,
+        createdAt,
+        updatedAt: Date.now(),
+      };
+    } catch (err: any) {
+      return {
+        id: `${this.adapter.name}-failed-${createdAt}`,
+        exchange: this.adapter.name,
+        pair: request.pair,
+        side: request.side,
+        type: 'MARKET',
+        status: 'failed',
+        price: 0,
+        amount: request.amount,
+        filledAmount: 0,
+        filledPrice: 0,
+        fee: 0,
+        feeAsset: '',
+        createdAt,
+        updatedAt: Date.now(),
+      };
+    }
+  }
+
+  async getOrderStatus(_orderId: string): Promise<ExchangeOrder> {
+    // DEX swaps are atomic transactions; once submitted they are either
+    // included in a block (filled) or reverted (failed). There is no
+    // persistent order to query.
+    throw new Error(
+      `${this.adapter.name} DEX does not support getOrderStatus - ` +
+      'DEX swaps are atomic on-chain transactions',
+    );
+  }
+
+  async cancelOrder(_orderId: string): Promise<void> {
+    throw new Error(
+      `${this.adapter.name} DEX does not support cancelOrder - ` +
+      'DEX swaps are atomic on-chain transactions',
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Balances
+  // ---------------------------------------------------------------------------
+
+  async getBalances(): Promise<Map<string, { free: number; locked: number }>> {
+    const result = new Map<string, { free: number; locked: number }>();
+
+    for (const [symbol, info] of Object.entries(this.tokenMap)) {
+      try {
+        const address = this.signer?.address ?? await this.provider.resolveName('');
+        if (!address) continue;
+
+        const erc20 = new ethers.Contract(
+          info.address,
+          ['function balanceOf(address) view returns (uint256)'],
+          this.provider,
+        );
+        const balance = await erc20.balanceOf(address);
+        const free = parseFloat(ethers.formatUnits(balance, info.decimals));
+        result.set(symbol, { free, locked: 0 });
+      } catch {
+        // Skip tokens that fail to query
+      }
+    }
+
+    return result;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Private helpers
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Resolve a pair string like "WETH/USDC" into token addresses and decimals.
+   */
+  private resolvePair(pair: string): {
+    tokenA: string;
+    tokenB: string;
+    decimalsA: number;
+    decimalsB: number;
+  } {
+    const parts = pair.includes('/') ? pair.split('/') : [pair.slice(0, pair.length / 2), pair.slice(pair.length / 2)];
+    const symbolA = parts[0].toUpperCase();
+    const symbolB = parts[1].toUpperCase();
+
+    const infoA = this.tokenMap[symbolA];
+    const infoB = this.tokenMap[symbolB];
+
+    if (!infoA || !infoB) {
+      throw new Error(
+        `Cannot resolve pair "${pair}": missing token info for ${!infoA ? symbolA : symbolB}. ` +
+        'Provide a tokenMap in the DexExchangeAdapter constructor.',
+      );
+    }
+
+    return {
+      tokenA: infoA.address,
+      tokenB: infoB.address,
+      decimalsA: infoA.decimals,
+      decimalsB: infoB.decimals,
+    };
+  }
 }
 
 // ---- ERC20 ABI (minimal) ----
