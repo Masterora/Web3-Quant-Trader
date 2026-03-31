@@ -1,4 +1,4 @@
-# Web3 Quant Trader v3.0.0
+# Web3 Quant Trader v4.0.0
 
 全自动 Web3 加密货币量化交易机器人。无需手动操作，自动分析市场、生成交易信号、执行买卖。
 
@@ -31,41 +31,50 @@ npm run dev
 docker-compose up -d
 ```
 
-## v3.0.0 新增功能
+## v4.0.0 新增功能
 
-### 生产可靠性
-- **原子数据库写入** — 写 `.tmp` 再 rename，杜绝断电写坏文件（Windows 自动 fallback copy）
-- **数据库事务** — BEGIN/COMMIT/ROLLBACK 保证批量操作一致性
-- **订单状态机** — CREATED → SUBMITTED → PARTIAL → FILLED/FAILED/EXPIRED/CANCELLED，带指数退避重试
-- **订单对账器** — 定期同步交易所订单状态，修复本地与远端不一致
-- **配置热重载** — 修改 config.yaml 自动生效，无需重启，Zod 校验不通过则保持旧配置
+### 实盘稳定性
 
-### CEX 交易深度
-- **Binance 合约 (USDT-M)** — 做多做空、杠杆、止损止盈
-- **OKX 适配器** — OKX v5 API 现货+合约，HMAC-SHA256 + passphrase 签名
-- **统一交易所接口** — `IUnifiedExchangeAdapter`，所有交易所一套 API
-- **Token Bucket 限速** — 每交易所独立令牌桶，防止触发 API 限频
+- **真正的 DI 容器接线** — 所有模块通过 Container.resolve() 获取，告别手动 constructor 注入
+- **优雅停机** — 按优先级执行 shutdown handlers，30s 超时强制退出
+- **心跳 + 看门狗** — 主循环卡死检测，超时自动告警
+- **断点续跑** — 每轮 mainLoop 写 checkpoint，崩溃后从中断处继续
+- **自适应限仓降频** — 胜率下降自动缩仓降频：>60% 正常、40-60% 缩 30%、<40% 缩 70%、<20% 暂停
+- **降级模式** — 价格源/交易所/数据库故障独立降级，自动从只平仓→暂停→恢复
+- **结构化日志** — JSON 格式，自动脱敏 apiKey/secret/password/token
+- **告警升级** — Level 1 Telegram/Discord → Level 2 钉钉 → Level 3 邮件，5 分钟去重
 
-### 策略深度
-- **异步策略** — `analyze()` 返回 `Promise<TradeSignal>`，支持异步数据源
-- **多时间周期** — 策略可同时分析 5m/1h/4h/1d K 线
-- **ONNX 推理** — 可选加载 ONNX 模型替代统计集成（需安装 onnxruntime-node）
-- **特征管道** — 可配置特征子集 + 归一化统计
-- **Walk-Forward 回测** — 滚动 train/test 窗口评估策略泛化能力
-- **参数优化器** — 网格搜索最优参数组合 + 并行回测
+### 策略进化
 
-### 用户体验
-- **TradingView K 线图** — lightweight-charts 蜡烛图、权益曲线、PnL 曲线
-- **交易标记** — 图表上绿色 ▲ 买入、红色 ▼ 卖出
-- **React Router** — 正式路由：Overview / Backtest / Strategies / Pair Detail
-- **回测对比** — 多策略权益曲线叠加对比
-- **WebSocket 增量推送** — 粒度化事件（价格/交易/信号/风控），不再全量广播
-- **健康检查 `/health`** — 数据库、价格源、交易所连通性
-- **Prometheus 指标 `/metrics`** — trades_total、portfolio_value、drawdown、order_latency
+- **多因子 Alpha 框架** — 5 个内置因子：动量、均值回归、波动率、成交量、资金费率
+- **信号聚合器** — 多因子加权聚合 + 信号衰减 + 冲突检测（强分歧→HOLD）
+- **Funding Rate 套利** — 正 funding 做空合约+做多现货，负 funding 反向，delta neutral
+- **自适应参数** — 每 N 笔交易后 Nelder-Mead 微调参数，浮动不超过 ±30%
+- **Tick 级高频框架** — 基于 WS tick 数据，订单簿 imbalance 检测 + 成交流分析
+- **策略模板引擎** — JSON 定义节点（指标/条件/信号）+ 边（数据流）→ 可执行策略
+- **3 个预置模板** — 金叉死叉、RSI 超买超卖、布林带突破
+
+### 资金与风控
+
+- **多账户管理** — 每账户独立风控 + 全局风控叠加，支持 enable/disable
+- **组合级 VaR/CVaR** — 历史模拟法 + 参数法 VaR (95%/99%)、条件 VaR (Expected Shortfall)
+- **组合分析** — 实时 Sharpe/Sortino/Calmar、最大回撤及持续时间、胜率/盈亏比
+- **Funding Rate 监控** — 各交易所费率监控 + 异常告警 + 跨交易所套利机会检测
+- **JWT 认证** — SHA-256 密码哈希、HMAC-SHA256 Token 签发/刷新、admin/viewer 角色
+- **API Key 管理** — `wqt_` 前缀密钥生成/撤销、IP 白名单、读/交易/管理权限
+
+### 全栈体验
+
+- **交互式 Telegram Bot** — /status /positions /close /pause /resume /report /set stoploss
+- **日/周/月报生成** — Markdown 格式，含 P&L、胜率、盈亏比、对别分析、Top 交易
+- **基准对比** — vs BTC/ETH：Alpha、Beta、信息比率、相关系数、跟踪误差
+- **报告调度器** — 每日/每周/每月自动生成报告
+- **钉钉通知** — 钉钉机器人 Webhook
+- **邮件通知** — 内置 SMTP 客户端
 
 ## 功能
 
-### 交易策略（10种）
+### 交易策略（12 种）
 
 | 策略 | 原理 | config.yaml `strategy:` | 适用场景 |
 |------|------|------------------------|----------|
@@ -79,6 +88,18 @@ docker-compose up -d
 | **Sentiment** | Fear & Greed 指数，逆向 + 动量确认 | `sentiment` | 极端情绪 |
 | **Whale Tracker** | 大额转账监控 / 异常放量检测 | `whale_tracker` | 跟随聪明钱 |
 | **Cross-Chain Arb** | 跨交易所价差 + Z-score 统计套利 | `cross_chain_arb` | 套利机会 |
+| **Funding Rate Arb** | Funding Rate delta neutral 套利 | `funding_rate_arb` | v4 新增 |
+| **Template** | JSON 模板自定义策略 | `template:golden_cross` | v4 新增 |
+
+### 多因子 Alpha 框架
+
+| 因子 | 类别 | 信号范围 |
+|------|------|----------|
+| Momentum | 动量 | RSI + MACD 复合 → -1~+1 |
+| Mean Reversion | 均值回归 | Bollinger %B + Z-score → -1~+1 |
+| Volatility | 波动率 | ATR 比率 → 高波负值、低波正值 |
+| Volume | 成交量 | OBV 斜率 + VWAP 偏离 → -1~+1 |
+| Funding Rate | 基本面 | 资金费率偏离 → -1~+1 |
 
 ### 做多做空
 
@@ -106,6 +127,9 @@ SMA, EMA, RSI, MACD, Bollinger Bands, ATR, Stochastic, VWAP, OBV, Williams %R, A
 - **ATR 动态仓位** — 波动大时自动缩小仓位
 - **相关性限制** — 同类资产总敞口受限
 - **熔断器** — 连续失败或短期连续亏损自动暂停交易
+- **自适应限仓** — 胜率/连亏阶梯式缩仓降频 (v4)
+- **降级模式** — 故障独立降级，自动恢复 (v4)
+- **组合 VaR/CVaR** — 历史模拟 + 参数法风险度量 (v4)
 
 ### 多链 + 多交易所
 
@@ -164,7 +188,7 @@ curl -X POST http://localhost:3088/api/backtest \
 
 **参数优化**：指定参数范围和步长，网格搜索所有组合，按 Sharpe 排序返回 Top N。
 
-### 通知（4 个渠道）
+### 通知（6 个渠道）
 
 在 `.env` 中配置即自动启用：
 
@@ -174,8 +198,10 @@ curl -X POST http://localhost:3088/api/backtest \
 | Discord | `DISCORD_WEBHOOK_URL` |
 | Slack | `SLACK_WEBHOOK_URL` |
 | 自定义 Webhook | `NOTIFICATION_WEBHOOK_URL` |
+| 钉钉 | `DINGTALK_WEBHOOK_URL` + `DINGTALK_SECRET` |
+| 邮件 | `EMAIL_HOST` + `EMAIL_PORT` + `EMAIL_USER` + `EMAIL_PASS` |
 
-交易执行、风控警报会自动推送到所有已配置的渠道。
+交易执行、风控警报会自动推送到所有已配置的渠道。告警升级：info → warning (+钉钉) → critical (+邮件)。
 
 ### 数据存储
 
@@ -184,7 +210,7 @@ curl -X POST http://localhost:3088/api/backtest \
 - **数据库事务** — 批量操作一致性
 - **数据库迁移** — 自动升级 schema
 - 自动保存（每 30 秒 + 关闭时同步写入）
-- K线、交易、持仓、快照、信号、每日统计、风控状态、网格订单、统一订单
+- K线、交易、持仓、快照、信号、每日统计、风控状态、网格订单、统一订单、检查点
 
 ## 配置
 
@@ -221,6 +247,13 @@ TELEGRAM_CHAT_ID=
 DISCORD_WEBHOOK_URL=
 SLACK_WEBHOOK_URL=
 NOTIFICATION_WEBHOOK_URL=
+DINGTALK_WEBHOOK_URL=
+DINGTALK_SECRET=
+EMAIL_HOST=
+EMAIL_PORT=465
+EMAIL_USER=
+EMAIL_PASS=
+EMAIL_TO=
 
 # Etherscan API（巨鲸追踪策略需要）
 ETHERSCAN_API_KEY=
@@ -270,103 +303,136 @@ riskManagement:
 
 ```
 src/
-├── index.ts                     # 入口（DI 容器 + 模块注册）
+├── index.ts                       # 入口（DI 容器 + 模块注册）
 ├── config/
-│   ├── schema.ts                # Zod 运行时校验
-│   ├── index.ts                 # 配置加载（YAML + 环境变量）
-│   └── hot-reload.ts            # 配置热重载（fs.watch + SIGHUP）
+│   ├── schema.ts                  # Zod 运行时校验
+│   ├── index.ts                   # 配置加载（YAML + 环境变量）
+│   └── hot-reload.ts              # 配置热重载（fs.watch + SIGHUP）
 ├── core/
-│   ├── container.ts             # DI 依赖注入容器
-│   ├── tokens.ts                # 服务 Token
-│   ├── event-bus.ts             # 事件总线
-│   └── events.ts                # 事件类型定义
+│   ├── container.ts               # DI 依赖注入容器（resolveAll）
+│   ├── tokens.ts                  # 服务 Token
+│   ├── event-bus.ts               # 事件总线
+│   └── events.ts                  # 事件类型定义
 ├── shared/
-│   └── types.ts                 # 前后端共享的 WsEvent 类型
+│   └── types.ts                   # 前后端共享 WsEvent 类型
+├── alpha/                         # v4: 多因子 Alpha 框架
+│   ├── factor.ts                  # IAlphaFactor 接口
+│   ├── factor-registry.ts         # 因子注册中心
+│   ├── signal-aggregator.ts       # 多因子信号聚合
+│   ├── math-utils.ts              # 指标计算工具
+│   └── factors/                   # 5 个内置因子
+│       ├── momentum-factor.ts
+│       ├── mean-reversion-factor.ts
+│       ├── volatility-factor.ts
+│       ├── volume-factor.ts
+│       └── funding-rate-factor.ts
 ├── strategies/
-│   ├── base-strategy.ts         # 策略基类（async analyze）
-│   ├── registry.ts              # 策略注册中心
-│   ├── ma-crossover.ts          # MA 均线交叉
-│   ├── rsi-strategy.ts          # RSI 策略
-│   ├── macd-strategy.ts         # MACD 策略
-│   ├── bollinger-strategy.ts    # 布林带策略
-│   ├── grid-strategy.ts         # 网格交易
-│   ├── combined-strategy.ts     # 组合策略
-│   ├── cross-chain-arb.ts       # 跨链套利
-│   ├── ml/
-│   │   ├── ml-strategy.ts       # ML 集成（统计 + ONNX）
-│   │   ├── feature-pipeline.ts  # 特征管道 + 归一化
-│   │   └── onnx-inference.ts    # ONNX 推理（可选）
-│   ├── sentiment/               # 情绪分析策略
-│   └── onchain/                 # 链上巨鲸追踪策略
+│   ├── base-strategy.ts           # 策略基类（async analyze）
+│   ├── registry.ts                # 策略注册中心
+│   ├── template-engine.ts         # v4: JSON 策略模板引擎
+│   ├── funding-rate-arb.ts        # v4: Funding Rate 套利
+│   ├── adaptive-params.ts         # v4: 自适应参数
+│   ├── tick-framework.ts          # v4: Tick 级高频框架
+│   ├── templates/                 # v4: 预置策略模板
+│   │   ├── golden-cross.json
+│   │   ├── rsi-divergence.json
+│   │   └── breakout-pullback.json
+│   ├── ma-crossover.ts            # MA 均线交叉
+│   ├── rsi-strategy.ts            # RSI 策略
+│   ├── macd-strategy.ts           # MACD 策略
+│   ├── bollinger-strategy.ts      # 布林带策略
+│   ├── grid-strategy.ts           # 网格交易
+│   ├── combined-strategy.ts       # 组合策略
+│   ├── cross-chain-arb.ts         # 跨链套利
+│   ├── ml/                        # ML 集成
+│   ├── sentiment/                 # 情绪分析
+│   └── onchain/                   # 链上巨鲸追踪
 ├── engine/
-│   ├── trading-engine.ts        # 核心引擎（EventBus + 策略注册）
-│   ├── order-manager.ts         # 订单管理（做多 + 做空）
-│   ├── order-state-machine.ts   # 订单状态机 FSM
-│   ├── order-reconciler.ts      # 订单对账器
-│   ├── risk-manager.ts          # 统一风控（含 ATR/相关性/熔断）
-│   └── enhanced-risk-manager.ts # 兼容重导出
+│   ├── trading-engine.ts          # 核心引擎（EventBus + 策略）
+│   ├── order-manager.ts           # 订单管理
+│   ├── order-state-machine.ts     # 订单状态机 FSM
+│   ├── order-reconciler.ts        # 订单对账器
+│   ├── risk-manager.ts            # 统一风控 + DB 持久化
+│   ├── adaptive-throttle.ts       # v4: 自适应限仓降频
+│   └── degraded-mode.ts           # v4: 降级模式管理
 ├── exchanges/
-│   ├── interfaces.ts            # IUnifiedExchangeAdapter 统一接口
-│   ├── registry.ts              # 交易所注册中心
-│   ├── rate-limiter.ts          # Token Bucket 限速器
-│   ├── binance-adapter.ts       # Binance 现货
+│   ├── interfaces.ts              # IUnifiedExchangeAdapter
+│   ├── registry.ts                # 交易所注册中心
+│   ├── rate-limiter.ts            # Token Bucket 限速
+│   ├── binance-adapter.ts         # Binance 现货
 │   ├── binance-futures-adapter.ts # Binance USDT-M 合约
-│   ├── okx-adapter.ts           # OKX 现货+合约
-│   └── solana-adapter.ts        # Solana/Jupiter
+│   ├── okx-adapter.ts             # OKX 现货+合约
+│   └── solana-adapter.ts          # Solana/Jupiter
+├── accounts/                      # v4: 多账户管理
+│   ├── account.ts                 # IAccount 接口
+│   ├── account-manager.ts         # 多账户管理器
+│   └── account-registry.ts        # 从 config 加载账户
+├── risk/                          # v4: 组合级风控
+│   ├── var-calculator.ts          # VaR/CVaR 计算
+│   ├── portfolio-analytics.ts     # Sharpe/Sortino/Calmar
+│   └── funding-monitor.ts         # Funding Rate 监控
+├── process/                       # v4: 进程管理
+│   ├── lifecycle.ts               # 优雅停机
+│   ├── heartbeat.ts               # 心跳 + 看门狗
+│   └── state-checkpoint.ts        # 断点续跑
+├── reports/                       # v4: 报告系统
+│   ├── report-generator.ts        # 日/周/月报生成
+│   ├── benchmark.ts               # vs BTC/ETH 基准对比
+│   └── scheduler.ts               # 报告调度器
 ├── dex/
-│   ├── dex-interface.ts         # DEX 适配器接口 + ABI
-│   ├── uniswap-v2.ts            # Uniswap V2 / PancakeSwap
-│   ├── uniswap-v3.ts            # Uniswap V3
-│   ├── price-feed.ts            # 价格服务（REST + WS）
-│   ├── ws-price-stream.ts       # WebSocket 流（指数退避重连）
-│   └── binance-ws-stream.ts     # Binance K线/成交 WS 适配
+│   ├── dex-interface.ts           # DEX 适配器接口
+│   ├── uniswap-v2.ts              # Uniswap V2 / PancakeSwap
+│   ├── uniswap-v3.ts              # Uniswap V3
+│   ├── price-feed.ts              # 价格服务（REST + WS）
+│   ├── ws-price-stream.ts         # WebSocket 流
+│   └── binance-ws-stream.ts       # Binance WS 适配
 ├── data/
-│   ├── database.ts              # 兼容层（委托到 IDatabase）
-│   ├── candle-collector.ts      # K 线采集（REST + WS）
-│   ├── indicators.ts            # 技术指标计算
+│   ├── database.ts                # 兼容层
+│   ├── candle-collector.ts        # K 线采集
+│   ├── indicators.ts              # 技术指标计算
 │   └── db/
-│       ├── interface.ts         # IDatabase 接口
-│       ├── sqlite-adapter.ts    # SQLite 适配器（原子写入）
-│       ├── migration-runner.ts  # 数据库迁移
-│       └── migrations/          # 迁移脚本
+│       ├── interface.ts           # IDatabase 接口
+│       ├── sqlite-adapter.ts      # SQLite 适配器
+│       ├── migration-runner.ts    # 数据库迁移
+│       └── migrations/            # 迁移脚本
 ├── backtest/
-│   ├── backtest-engine.ts       # 回测引擎 + 指标计算
-│   ├── walk-forward.ts          # Walk-Forward 分析引擎
-│   ├── parameter-optimizer.ts   # 网格搜索参数优化
-│   └── index.ts                 # 导出
+│   ├── backtest-engine.ts         # 回测引擎
+│   ├── walk-forward.ts            # Walk-Forward 分析
+│   ├── parameter-optimizer.ts     # 网格搜索优化
+│   └── index.ts                   # 导出
 ├── portfolio/
-│   └── portfolio-manager.ts     # 投资组合管理
+│   └── portfolio-manager.ts       # 投资组合（带缓存）
 ├── notifications/
-│   ├── notification-interface.ts# 通知通道接口
-│   ├── notification-registry.ts # 通知注册中心
-│   └── channels/                # Telegram/Discord/Slack/Webhook
+│   ├── notification-interface.ts  # 通知通道接口
+│   ├── notification-registry.ts   # 通知注册中心
+│   ├── notifier.ts                # 通知代理（→ Registry）
+│   ├── alert-escalation.ts        # v4: 告警升级
+│   └── channels/
+│       ├── telegram-channel.ts    # Telegram
+│       ├── telegram-bot.ts        # v4: 交互式 Bot
+│       ├── discord-channel.ts     # Discord
+│       ├── slack-channel.ts       # Slack
+│       ├── webhook-channel.ts     # 自定义 Webhook
+│       ├── dingtalk-channel.ts    # v4: 钉钉
+│       └── email-channel.ts       # v4: SMTP 邮件
 ├── web/
-│   ├── dashboard.ts             # Web Dashboard + API + SPA 路由
-│   ├── health.ts                # /health + /metrics 端点
-│   ├── metrics-collector.ts     # Prometheus 指标收集器
-│   └── notification-channel-ws.ts # WebSocket 通知通道
+│   ├── dashboard.ts               # Web Dashboard + API
+│   ├── health.ts                  # /health + /metrics
+│   ├── metrics-collector.ts       # Prometheus 指标
+│   ├── notification-channel-ws.ts # WebSocket 通知
+│   ├── auth.ts                    # v4: JWT 认证
+│   └── api-keys.ts                # v4: API Key 管理
 └── utils/
-    ├── logger.ts                # 日志（Winston）
-    └── types.ts                 # 类型定义
+    ├── logger.ts                  # 日志（Winston）
+    ├── structured-logger.ts       # v4: JSON 结构化日志
+    └── types.ts                   # 类型定义
 
-dashboard/                       # React Dashboard
+dashboard/                         # React Dashboard
 ├── src/
-│   ├── App.tsx                  # React Router 路由
-│   ├── main.tsx                 # 入口（BrowserRouter）
-│   ├── components/
-│   │   ├── CandlestickChart.tsx # TradingView K 线图
-│   │   ├── EquityCurve.tsx      # 权益曲线
-│   │   └── PnLChart.tsx         # P&L 面积图
-│   ├── pages/
-│   │   ├── Overview.tsx         # 总览页
-│   │   ├── Backtest.tsx         # 回测 + Walk-Forward + 优化
-│   │   ├── BacktestCompare.tsx  # 多策略对比
-│   │   ├── Strategies.tsx       # 策略管理
-│   │   └── PairDetail.tsx       # 交易对详情图表
-│   └── hooks/
-│       ├── useWebSocket.ts      # 粒度化 WS 事件
-│       └── useApi.ts            # API 请求封装
-├── vite.config.ts
+│   ├── App.tsx                    # React Router 路由
+│   ├── pages/                     # 5 个页面
+│   ├── components/                # TradingView + 图表组件
+│   └── hooks/                     # WebSocket + API hooks
 └── package.json
 ```
 
@@ -393,7 +459,7 @@ curl http://localhost:3088/metrics
 ## 开发
 
 ```bash
-npm test              # 运行 420 个测试（24 个测试文件）
+npm test              # 运行 1023 个测试（44 个测试文件）
 npm run test:watch    # 监听模式
 npm run test:coverage # 覆盖率报告
 npm run lint          # ESLint 检查
@@ -408,11 +474,12 @@ npm run format        # Prettier 格式化
 - **配置校验**: Zod v4
 - **Web**: Express + WebSocket
 - **Dashboard**: React 18 + Vite + lightweight-charts + react-router-dom
-- **测试**: Vitest（420 tests）
-- **日志**: Winston
+- **测试**: Vitest（1023 tests, 44 files）
+- **日志**: Winston + JSON 结构化日志
 - **配置**: YAML + dotenv + 热重载
 - **部署**: Docker
 - **ML**: ONNX Runtime（可选）
+- **认证**: JWT (HMAC-SHA256) + API Key
 
 ## License
 

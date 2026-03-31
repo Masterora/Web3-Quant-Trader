@@ -17,9 +17,10 @@ import { CrossChainArbStrategy } from './strategies/cross-chain-arb';
 import { MLStrategy } from './strategies/ml';
 import { SentimentStrategy } from './strategies/sentiment';
 import { WhaleStrategy } from './strategies/onchain';
+import { BinanceFuturesAdapter } from './exchanges/binance-futures-adapter';
 
 /**
- * Web3 Quant Trader v2.0.0 - Main Entry Point
+ * Web3 Quant Trader v4.0.0 - Main Entry Point
  */
 
 async function main(): Promise<void> {
@@ -118,10 +119,30 @@ async function main(): Promise<void> {
     }).catch(() => { /* logged inside registry */ });
   });
 
-  // ---- Create trading engine with v2 deps ----
-  const engine = new TradingEngine({ eventBus, strategyRegistry });
+  // ---- Create trading engine with v2+ deps ----
+  const engine = new TradingEngine({ eventBus, strategyRegistry, db: dbAdapter });
 
-  // Store engine in container
+  // Wire risk manager database: load persisted state
+  const riskManager = engine.getRiskManager();
+  riskManager.setDatabase(dbAdapter);
+  await riskManager.loadState();
+  logger.info('Risk manager state loaded from database');
+
+  // Wire Notifier to use NotificationRegistry
+  const notifier = engine.getNotifier();
+  notifier.setNotificationRegistry(notificationRegistry);
+
+  // Register Binance Futures adapter if configured
+  if (process.env.BINANCE_API_KEY && process.env.BINANCE_API_SECRET) {
+    exchangeRegistry.registerUnified('binance_futures', (cfg) => new BinanceFuturesAdapter({
+      apiKey: cfg.apiKey || process.env.BINANCE_API_KEY!,
+      apiSecret: cfg.apiSecret || process.env.BINANCE_API_SECRET!,
+      testnet: cfg.testnet ?? false,
+    }));
+    logger.info('Binance Futures adapter registered in ExchangeRegistry');
+  }
+
+  // Store config in container
   container.register(TOKENS.Config, () => config);
 
   // 创建Dashboard
@@ -138,6 +159,11 @@ async function main(): Promise<void> {
     try {
       await engine.stop();
       dashboard.stop();
+
+      // Persist risk state before closing database
+      await riskManager.saveState();
+      logger.info('Risk state saved to database');
+
       closeDatabase();
       logger.info('Shutdown complete. Goodbye!');
     } catch (err) {

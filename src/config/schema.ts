@@ -130,12 +130,64 @@ export const NotificationChannelConfigSchema = z.object({
   dailyReportHour: z.number().int().min(0).max(23).optional(),
 });
 
+export const SlackConfigSchema = z.object({
+  enabled: z.boolean().default(false),
+  webhookUrl: z.string().optional(),
+  onTrade: z.boolean().default(true),
+  onError: z.boolean().default(true),
+  onDailyReport: z.boolean().default(false),
+  dailyReportHour: z.number().int().min(0).max(23).optional(),
+});
+
+export const WebhookConfigSchema = z.object({
+  enabled: z.boolean().default(false),
+  url: z.string().optional(),
+  headers: z.record(z.string(), z.string()).optional(),
+  onTrade: z.boolean().default(true),
+  onError: z.boolean().default(true),
+  onDailyReport: z.boolean().default(false),
+  dailyReportHour: z.number().int().min(0).max(23).optional(),
+});
+
+export const DingTalkConfigSchema = z.object({
+  webhookUrl: z.string().optional(),
+  accessToken: z.string().optional(),
+});
+
+export const EmailConfigSchema = z.object({
+  smtpHost: z.string().optional(),
+  smtpPort: z.number().int().positive().default(25),
+  from: z.string().optional(),
+  to: z.string().optional(),
+});
+
+export const AlertEscalationConfigSchema = z.object({
+  dedupeWindowMs: z.number().int().positive().default(300000),
+  levels: z.object({
+    info: z.array(z.string()).default(['telegram', 'discord', 'slack']),
+    warning: z.array(z.string()).default(['telegram', 'discord', 'slack', 'dingtalk']),
+    critical: z.array(z.string()).default(['telegram', 'discord', 'slack', 'dingtalk', 'email']),
+  }).optional().transform(val => val ?? {
+    info: ['telegram', 'discord', 'slack'],
+    warning: ['telegram', 'discord', 'slack', 'dingtalk'],
+    critical: ['telegram', 'discord', 'slack', 'dingtalk', 'email'],
+  }),
+});
+
 export const NotificationsConfigSchema = z.object({
   telegram: NotificationChannelConfigSchema.optional(),
   discord: NotificationChannelConfigSchema.optional(),
+  slack: SlackConfigSchema.optional(),
+  webhook: WebhookConfigSchema.optional(),
+  dingtalk: DingTalkConfigSchema.optional(),
+  email: EmailConfigSchema.optional(),
 }).transform(val => ({
   telegram: val.telegram ?? { enabled: false, onTrade: true, onError: true, onDailyReport: false },
   discord: val.discord ?? { enabled: false, onTrade: true, onError: true, onDailyReport: false },
+  slack: val.slack ?? { enabled: false, onTrade: true, onError: true, onDailyReport: false },
+  webhook: val.webhook ?? { enabled: false, onTrade: true, onError: true, onDailyReport: false },
+  dingtalk: val.dingtalk,
+  email: val.email,
 }));
 
 // ---- Logging ----
@@ -174,9 +226,23 @@ export const ExchangesConfigSchema = z.object({
   okx: OkxConfigSchema.optional(),
 }).optional();
 
+// ---- Walk-Forward Config ----
+export const WalkForwardConfigSchema = z.object({
+  trainDays: z.number().int().positive().default(90),
+  testDays: z.number().int().positive().default(30),
+  stepDays: z.number().int().positive().default(15),
+});
+
+// ---- Optimizer Config ----
+export const OptimizerConfigSchema = z.object({
+  maxIterations: z.number().int().positive().default(100),
+  metric: z.string().default('sharpe'),
+});
+
 // ---- Root Config ----
 export const AppConfigSchema = z.object({
   mode: z.enum(['live', 'paper', 'backtest']).default('paper'),
+  initialCapital: z.number().positive().default(10000),
   networks: z.record(z.string(), NetworkConfigSchema).default({}),
   exchanges: ExchangesConfigSchema,
   tradingPairs: z.array(TradingPairConfigSchema).default([]),
@@ -200,12 +266,30 @@ export const AppConfigSchema = z.object({
   notifications: NotificationsConfigSchema.optional().transform(val => val ?? {
     telegram: { enabled: false, onTrade: true, onError: true, onDailyReport: false },
     discord: { enabled: false, onTrade: true, onError: true, onDailyReport: false },
+    slack: { enabled: false, onTrade: true, onError: true, onDailyReport: false },
+    webhook: { enabled: false, onTrade: true, onError: true, onDailyReport: false },
+    dingtalk: undefined,
+    email: undefined,
+  }),
+  alertEscalation: AlertEscalationConfigSchema.optional().transform(val => val ?? {
+    dedupeWindowMs: 300000,
+    levels: {
+      info: ['telegram', 'discord', 'slack'],
+      warning: ['telegram', 'discord', 'slack', 'dingtalk'],
+      critical: ['telegram', 'discord', 'slack', 'dingtalk', 'email'],
+    },
   }),
   logging: LoggingConfigSchema.optional().transform(val => val ?? {
     level: 'info', file: 'logs/trader.log', maxSize: '10m', maxFiles: 5, console: true,
   }),
   dashboard: DashboardConfigSchema.optional().transform(val => val ?? {
     enabled: true, port: 3088, refreshInterval: 5,
+  }),
+  walkForward: WalkForwardConfigSchema.optional().transform(val => val ?? {
+    trainDays: 90, testDays: 30, stepDays: 15,
+  }),
+  optimizer: OptimizerConfigSchema.optional().transform(val => val ?? {
+    maxIterations: 100, metric: 'sharpe',
   }),
 });
 
@@ -227,7 +311,14 @@ export type ExchangesConfig = z.infer<typeof ExchangesConfigSchema>;
 export type RiskManagementConfig = z.infer<typeof RiskManagementConfigSchema>;
 export type DataCollectionConfig = z.infer<typeof DataCollectionConfigSchema>;
 export type NotificationChannelConfig = z.infer<typeof NotificationChannelConfigSchema>;
+export type SlackConfig = z.infer<typeof SlackConfigSchema>;
+export type WebhookConfig = z.infer<typeof WebhookConfigSchema>;
+export type DingTalkConfig = z.infer<typeof DingTalkConfigSchema>;
+export type EmailConfig = z.infer<typeof EmailConfigSchema>;
+export type AlertEscalationConfig = z.infer<typeof AlertEscalationConfigSchema>;
 export type NotificationsConfig = z.output<typeof NotificationsConfigSchema>;
 export type LoggingConfig = z.infer<typeof LoggingConfigSchema>;
 export type DashboardConfig = z.infer<typeof DashboardConfigSchema>;
+export type WalkForwardConfig = z.infer<typeof WalkForwardConfigSchema>;
+export type OptimizerConfig = z.infer<typeof OptimizerConfigSchema>;
 export type AppConfig = z.output<typeof AppConfigSchema>;

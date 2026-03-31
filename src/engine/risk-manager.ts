@@ -55,8 +55,11 @@ export class RiskManager {
   // Optional database for persistence
   private db: IDatabase | null = null;
 
-  constructor(config?: RiskManagementConfig) {
+  constructor(config?: RiskManagementConfig, db?: IDatabase) {
     this.config = config ?? getConfig().riskManagement;
+    if (db) {
+      this.db = db;
+    }
   }
 
   /**
@@ -381,6 +384,7 @@ export class RiskManager {
       this.tradeCountPerHour.set(pair, []);
     }
     this.tradeCountPerHour.get(pair)!.push(Date.now());
+    this.autoSave();
   }
 
   updatePeakValue(portfolioValue: number): void {
@@ -472,6 +476,7 @@ export class RiskManager {
       this.activateCircuitBreaker(15 * 60 * 1000); // 15 min cooldown
       this.logger.warn(`Circuit breaker activated: ${this.consecutiveFailures} consecutive failures`);
     }
+    this.autoSave();
   }
 
   /**
@@ -492,6 +497,7 @@ export class RiskManager {
       this.activateCircuitBreaker(30 * 60 * 1000); // 30 min cooldown
       this.logger.warn(`Circuit breaker activated: ${rapidLosses.length} losses in 10 minutes`);
     }
+    this.autoSave();
   }
 
   /**
@@ -499,6 +505,7 @@ export class RiskManager {
    */
   recordSuccess(): void {
     this.consecutiveFailures = 0;
+    this.autoSave();
   }
 
   /**
@@ -516,6 +523,17 @@ export class RiskManager {
   private activateCircuitBreaker(durationMs: number): void {
     this.circuitBreakerActive = true;
     this.circuitBreakerUntil = Date.now() + durationMs;
+  }
+
+  /**
+   * Auto-save state to database if db is set.
+   * Fire-and-forget: errors are logged but not propagated.
+   */
+  private autoSave(): void {
+    if (!this.db) return;
+    this.saveState().catch((err) => {
+      this.logger.error(`Auto-save risk state failed: ${err}`);
+    });
   }
 
   private getTradesInLastHour(pair: string): number {

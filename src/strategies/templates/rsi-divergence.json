@@ -1,0 +1,18 @@
+{
+  "name": "rsi_divergence",
+  "description": "Buy when RSI drops below oversold, sell above overbought",
+  "version": "1.0.0",
+  "nodes": [
+    { "id": "rsi", "type": "indicator", "config": { "indicator": "RSI", "params": { "period": 14 } } },
+    { "id": "oversold", "type": "condition", "config": { "operator": "lt", "threshold": 30 } },
+    { "id": "overbought", "type": "condition", "config": { "operator": "gt", "threshold": 70 } },
+    { "id": "buy_signal", "type": "signal", "config": { "action": "BUY", "strength": 0.8 } },
+    { "id": "sell_signal", "type": "signal", "config": { "action": "SELL", "strength": 0.8 } }
+  ],
+  "edges": [
+    { "from": "rsi", "to": "oversold" },
+    { "from": "rsi", "to": "overbought" },
+    { "from": "oversold", "to": "buy_signal" },
+    { "from": "overbought", "to": "sell_signal" }
+  ]
+}

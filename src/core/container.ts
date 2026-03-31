@@ -49,6 +49,18 @@ export class Container {
   }
 
   /**
+   * Resolve all registered services and return them as a Map.
+   * Useful for diagnostics and integration tests.
+   */
+  resolveAll(): Map<symbol, any> {
+    const result = new Map<symbol, any>();
+    for (const token of this.registry.keys()) {
+      result.set(token, this.get(token));
+    }
+    return result;
+  }
+
+  /**
    * Reset all registrations and cached instances (for testing).
    */
   reset(): void {

@@ -18,10 +18,12 @@ import { getCandles, getOpenPositions, insertSignal, insertSnapshot, upsertPosit
 import { EventBus } from '../core/event-bus';
 import { Events } from '../core/events';
 import { StrategyRegistry } from '../strategies/registry';
+import type { IDatabase } from '../data/db/interface';
 
 export interface TradingEngineDeps {
   eventBus?: EventBus;
   strategyRegistry?: StrategyRegistry;
+  db?: IDatabase;
 }
 
 /**
@@ -63,6 +65,11 @@ export class TradingEngine {
     this.orderManager = new OrderManager(this.priceFeed, this.riskManager);
     this.portfolioManager = new PortfolioManager(this.priceFeed);
     this.notifier = new Notifier();
+
+    // Wire database to risk manager if provided
+    if (deps?.db) {
+      this.riskManager.setDatabase(deps.db);
+    }
 
     this.initStrategies();
   }
@@ -525,6 +532,7 @@ export class TradingEngine {
   getCandleCollector(): CandleCollector { return this.candleCollector; }
   getRiskManager(): RiskManager { return this.riskManager; }
   getPortfolioManager(): PortfolioManager { return this.portfolioManager; }
+  getNotifier(): Notifier { return this.notifier; }
   getLastSignals(): Map<string, TradeSignal> { return this.lastSignals; }
   getUptime(): number { return Date.now() - this.startTime; }
   isActive(): boolean { return this.isRunning; }

@@ -2,17 +2,51 @@ import axios from 'axios';
 import { getLogger } from '../utils/logger';
 import { getConfig } from '../config';
 import { Trade } from '../utils/types';
+import type { NotificationRegistry } from './notification-registry';
 
 /**
  * 通知服务 - 支持 Telegram 和 Discord
+ *
+ * @deprecated Prefer using NotificationRegistry directly for new code.
+ * This class acts as a backward-compatible proxy: when a NotificationRegistry
+ * is set via setNotificationRegistry(), sendTradeNotification() and sendAlert()
+ * delegate to the registry. Otherwise, the legacy behavior is used.
  */
 export class Notifier {
   private logger = getLogger();
+  private registry: NotificationRegistry | null = null;
+
+  /**
+   * Set the NotificationRegistry to delegate to.
+   * Once set, sendTradeNotification() and sendAlert() will use the registry.
+   */
+  setNotificationRegistry(registry: NotificationRegistry): void {
+    this.registry = registry;
+  }
 
   /**
    * 发送交易通知
    */
   async sendTradeNotification(trade: Trade): Promise<void> {
+    // Delegate to NotificationRegistry if available
+    if (this.registry) {
+      await this.registry.notify({
+        type: 'trade',
+        title: `${trade.side === 'BUY' ? 'BUY' : 'SELL'} ${trade.pair}`,
+        body: [
+          `Price: $${trade.price.toFixed(4)}`,
+          `Amount: ${trade.amount.toFixed(6)}`,
+          `Value: $${trade.valueUSD.toFixed(2)}`,
+          `Strategy: ${trade.strategy}`,
+          `Reason: ${trade.signal.reason}`,
+        ].join('\n'),
+        severity: 'info',
+        metadata: { tradeId: trade.id, pair: trade.pair, side: trade.side },
+      });
+      return;
+    }
+
+    // Legacy behavior
     const emoji = trade.side === 'BUY' ? '🟢 BUY' : '🔴 SELL';
     const message = [
       `${emoji} **${trade.pair}**`,
@@ -31,6 +65,18 @@ export class Notifier {
    * 发送告警通知
    */
   async sendAlert(message: string): Promise<void> {
+    // Delegate to NotificationRegistry if available
+    if (this.registry) {
+      await this.registry.notify({
+        type: 'alert',
+        title: 'ALERT',
+        body: message,
+        severity: 'warning',
+      });
+      return;
+    }
+
+    // Legacy behavior
     const formatted = `⚠️ **ALERT**\n${message}`;
     await this.sendAll(formatted, 'error');
   }

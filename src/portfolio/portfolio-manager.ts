@@ -10,11 +10,25 @@ import { getOpenPositions, getRecentTrades, getLatestSnapshot, getDailyStats } f
 export class PortfolioManager {
   private priceFeed: PriceFeed;
   private logger = getLogger();
-  private initialValue: number = 10000; // 初始资金 (paper trading)
-  private paperCash: number = 10000;    // 模拟现金余额
+  private initialValue: number;
+  private paperCash: number;
+
+  // Performance optimization: cache the paper cash calculation
+  private cachedPaperCash: number | null = null;
 
   constructor(priceFeed: PriceFeed) {
     this.priceFeed = priceFeed;
+    const config = getConfig();
+    this.initialValue = config.initialCapital ?? 10000;
+    this.paperCash = this.initialValue;
+  }
+
+  /**
+   * Invalidate the cached paper cash value.
+   * Call this when a new trade happens so the next calculation is fresh.
+   */
+  invalidateCashCache(): void {
+    this.cachedPaperCash = null;
   }
 
   /**
@@ -88,6 +102,11 @@ export class PortfolioManager {
   }
 
   private calculatePaperCash(): number {
+    // Return cached value if available
+    if (this.cachedPaperCash !== null) {
+      return this.cachedPaperCash;
+    }
+
     // 获取所有交易（不限制数量），按时间正序回放计算余额
     const trades = getRecentTrades(1000000);
     let cash = this.initialValue;
@@ -101,7 +120,8 @@ export class PortfolioManager {
       }
     }
 
-    return Math.max(0, cash);
+    this.cachedPaperCash = Math.max(0, cash);
+    return this.cachedPaperCash;
   }
 
   private async calculateLiveCash(): Promise<number> {

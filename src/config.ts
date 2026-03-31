@@ -18,7 +18,11 @@ export type {
   RiskManagementConfig,
   DataCollectionConfig,
   NotificationChannelConfig,
+  SlackConfig,
+  WebhookConfig,
   NotificationsConfig,
   LoggingConfig,
   DashboardConfig,
+  WalkForwardConfig,
+  OptimizerConfig,
 } from './config/schema';

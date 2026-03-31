@@ -1,0 +1,21 @@
+{
+  "name": "golden_cross",
+  "description": "Buy when short-term SMA crosses above long-term SMA, sell on cross below",
+  "version": "1.0.0",
+  "nodes": [
+    { "id": "sma_short", "type": "indicator", "config": { "indicator": "SMA", "params": { "period": 10 } } },
+    { "id": "sma_long", "type": "indicator", "config": { "indicator": "SMA", "params": { "period": 30 } } },
+    { "id": "cross_above", "type": "condition", "config": { "operator": "cross_above" } },
+    { "id": "cross_below", "type": "condition", "config": { "operator": "cross_below" } },
+    { "id": "buy_signal", "type": "signal", "config": { "action": "BUY", "strength": 0.7 } },
+    { "id": "sell_signal", "type": "signal", "config": { "action": "SELL", "strength": 0.7 } }
+  ],
+  "edges": [
+    { "from": "sma_short", "to": "cross_above" },
+    { "from": "sma_long", "to": "cross_above" },
+    { "from": "sma_short", "to": "cross_below" },
+    { "from": "sma_long", "to": "cross_below" },
+    { "from": "cross_above", "to": "buy_signal" },
+    { "from": "cross_below", "to": "sell_signal" }
+  ]
+}
