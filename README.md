@@ -1,4 +1,4 @@
-# Web3 Quant Trader v4.0.0
+# Web3 Quant Trader v5.0.0
 
 全自动 Web3 加密货币量化交易机器人。无需手动操作，自动分析市场、生成交易信号、执行买卖。
 
@@ -31,11 +31,33 @@ npm run dev
 docker-compose up -d
 ```
 
-## v4.0.0 新增功能
+## v5.0.0 新增功能
 
-### 实盘稳定性
+### 全模块运行时接线（零死代码）
 
-- **真正的 DI 容器接线** — 所有模块通过 Container.resolve() 获取，告别手动 constructor 注入
+- **真正的 DI 容器接线** — 所有 v4 模块（GracefulShutdown、Heartbeat、StateCheckpoint、AdaptiveThrottle、DegradedMode、AlertEscalation、AuthManager、ApiKeyManager、AccountManager、VaR/CVaR、Reports、TelegramBot）全部在 `index.ts` 中启动，**零死代码**
+- **Alpha 策略集成** — AlphaStrategy 包装 SignalAggregator，注册为 `alpha_composite` 可执行策略
+- **Auth 中间件** — JWT Bearer + API Key + 旧密码兼容，/health /metrics 免认证
+- **新 API 端点** — /api/auth/login, /api/accounts, /api/risk/var, /api/risk/analytics, /api/alpha/factors, /api/api-keys 等 ~30 个端点
+- **VaR 分析服务** — 定期计算 VaR/CVaR + Portfolio Analytics，EventBus 广播 + API 暴露
+
+### DeFi 高级功能
+
+- **MEV 防护 DEX 包装器** — 滑点估算 + 三明治攻击检测 + Flashbots 私有交易池
+- **闪电贷套利** — 跨 DEX 价差检测 + Aave V3 闪电贷编码 + 盈利性计算（含 gas + 手续费）
+- **多 DEX 聚合器** — 并行报价 + gas 调整最优路由 + 拆单优化（greedy split）
+- **LP 做市策略** — Uniswap V3 集中流动性：ATR 自动区间、偏离再平衡、无常损失计算、手续费收割
+
+### 量化深度（Bonus）
+
+- **蒙特卡洛模拟** — Bootstrap + GBM 路径、置信区间、破产概率、可复现种子
+- **风险预算管理** — equal_risk / inverse_vol / manual 三种分配法、日度风险追踪
+- **相关性矩阵** — Pearson NxN + PCA 特征分解 + 市场 regime 检测
+- **协整分析** — Engle-Granger 检验 + ADF 统计 + 半衰期 + 配对排名
+- **滑点引擎** — √impact 模型 + 自适应容忍度 + 历史填充追踪
+
+### v4.0.0 功能（全部保留并已接线）
+
 - **优雅停机** — 按优先级执行 shutdown handlers，30s 超时强制退出
 - **心跳 + 看门狗** — 主循环卡死检测，超时自动告警
 - **断点续跑** — 每轮 mainLoop 写 checkpoint，崩溃后从中断处继续
@@ -43,38 +65,24 @@ docker-compose up -d
 - **降级模式** — 价格源/交易所/数据库故障独立降级，自动从只平仓→暂停→恢复
 - **结构化日志** — JSON 格式，自动脱敏 apiKey/secret/password/token
 - **告警升级** — Level 1 Telegram/Discord → Level 2 钉钉 → Level 3 邮件，5 分钟去重
-
-### 策略进化
-
 - **多因子 Alpha 框架** — 5 个内置因子：动量、均值回归、波动率、成交量、资金费率
 - **信号聚合器** — 多因子加权聚合 + 信号衰减 + 冲突检测（强分歧→HOLD）
 - **Funding Rate 套利** — 正 funding 做空合约+做多现货，负 funding 反向，delta neutral
 - **自适应参数** — 每 N 笔交易后 Nelder-Mead 微调参数，浮动不超过 ±30%
 - **Tick 级高频框架** — 基于 WS tick 数据，订单簿 imbalance 检测 + 成交流分析
 - **策略模板引擎** — JSON 定义节点（指标/条件/信号）+ 边（数据流）→ 可执行策略
-- **3 个预置模板** — 金叉死叉、RSI 超买超卖、布林带突破
-
-### 资金与风控
-
 - **多账户管理** — 每账户独立风控 + 全局风控叠加，支持 enable/disable
 - **组合级 VaR/CVaR** — 历史模拟法 + 参数法 VaR (95%/99%)、条件 VaR (Expected Shortfall)
-- **组合分析** — 实时 Sharpe/Sortino/Calmar、最大回撤及持续时间、胜率/盈亏比
-- **Funding Rate 监控** — 各交易所费率监控 + 异常告警 + 跨交易所套利机会检测
 - **JWT 认证** — SHA-256 密码哈希、HMAC-SHA256 Token 签发/刷新、admin/viewer 角色
 - **API Key 管理** — `wqt_` 前缀密钥生成/撤销、IP 白名单、读/交易/管理权限
-
-### 全栈体验
-
 - **交互式 Telegram Bot** — /status /positions /close /pause /resume /report /set stoploss
-- **日/周/月报生成** — Markdown 格式，含 P&L、胜率、盈亏比、对别分析、Top 交易
-- **基准对比** — vs BTC/ETH：Alpha、Beta、信息比率、相关系数、跟踪误差
-- **报告调度器** — 每日/每周/每月自动生成报告
+- **日/周/月报生成** — Markdown 格式，含 P&L、胜率、盈亏比、基准对比、Top 交易
 - **钉钉通知** — 钉钉机器人 Webhook
 - **邮件通知** — 内置 SMTP 客户端
 
 ## 功能
 
-### 交易策略（12 种）
+### 交易策略（15 种）
 
 | 策略 | 原理 | config.yaml `strategy:` | 适用场景 |
 |------|------|------------------------|----------|
@@ -90,6 +98,9 @@ docker-compose up -d
 | **Cross-Chain Arb** | 跨交易所价差 + Z-score 统计套利 | `cross_chain_arb` | 套利机会 |
 | **Funding Rate Arb** | Funding Rate delta neutral 套利 | `funding_rate_arb` | v4 新增 |
 | **Template** | JSON 模板自定义策略 | `template:golden_cross` | v4 新增 |
+| **Alpha Composite** | 多因子 Alpha 框架聚合策略 | `alpha_composite` | v5 新增 |
+| **Flash Loan Arb** | 跨 DEX 闪电贷原子套利 | `flash_loan_arb` | v5 新增 |
+| **LP Market Making** | Uniswap V3 集中流动性做市 | `lp_market_making` | v5 新增 |
 
 ### 多因子 Alpha 框架
 
@@ -130,6 +141,10 @@ SMA, EMA, RSI, MACD, Bollinger Bands, ATR, Stochastic, VWAP, OBV, Williams %R, A
 - **自适应限仓** — 胜率/连亏阶梯式缩仓降频 (v4)
 - **降级模式** — 故障独立降级，自动恢复 (v4)
 - **组合 VaR/CVaR** — 历史模拟 + 参数法风险度量 (v4)
+- **风险预算管理** — equal_risk/inverse_vol/manual 分配 + 日度追踪 (v5)
+- **蒙特卡洛模拟** — Bootstrap + GBM 路径生成、置信区间、破产概率 (v5)
+- **相关性矩阵** — Pearson NxN + PCA 特征分解 + regime 检测 (v5)
+- **协整分析** — Engle-Granger 检验 + ADF + 半衰期 (v5)
 
 ### 多链 + 多交易所
 
@@ -344,6 +359,10 @@ src/
 │   ├── grid-strategy.ts           # 网格交易
 │   ├── combined-strategy.ts       # 组合策略
 │   ├── cross-chain-arb.ts         # 跨链套利
+│   ├── cointegration.ts           # v5: 协整分析
+│   ├── flash-loan-arb.ts          # v5: 闪电贷套利
+│   ├── lp-market-making.ts        # v5: LP 做市策略
+│   ├── alpha-strategy.ts          # v5: Alpha 因子聚合策略
 │   ├── ml/                        # ML 集成
 │   ├── sentiment/                 # 情绪分析
 │   └── onchain/                   # 链上巨鲸追踪
@@ -367,10 +386,13 @@ src/
 │   ├── account.ts                 # IAccount 接口
 │   ├── account-manager.ts         # 多账户管理器
 │   └── account-registry.ts        # 从 config 加载账户
-├── risk/                          # v4: 组合级风控
+├── risk/                          # v4+v5: 组合级风控
 │   ├── var-calculator.ts          # VaR/CVaR 计算
 │   ├── portfolio-analytics.ts     # Sharpe/Sortino/Calmar
-│   └── funding-monitor.ts         # Funding Rate 监控
+│   ├── funding-monitor.ts         # Funding Rate 监控
+│   ├── risk-budget.ts             # v5: 风险预算管理
+│   ├── risk-analytics-service.ts  # v5: 定期 VaR + Analytics 服务
+│   └── correlation-matrix.ts      # v5: 相关性矩阵 + PCA
 ├── process/                       # v4: 进程管理
 │   ├── lifecycle.ts               # 优雅停机
 │   ├── heartbeat.ts               # 心跳 + 看门狗
@@ -383,9 +405,15 @@ src/
 │   ├── dex-interface.ts           # DEX 适配器接口
 │   ├── uniswap-v2.ts              # Uniswap V2 / PancakeSwap
 │   ├── uniswap-v3.ts              # Uniswap V3
+│   ├── uniswap-v3-lp.ts           # v5: Uniswap V3 LP 管理
 │   ├── price-feed.ts              # 价格服务（REST + WS）
 │   ├── ws-price-stream.ts         # WebSocket 流
-│   └── binance-ws-stream.ts       # Binance WS 适配
+│   ├── binance-ws-stream.ts       # Binance WS 适配
+│   ├── mev-protection.ts          # v5: MEV 防护（三明治检测 + Flashbots）
+│   ├── slippage-engine.ts         # v5: 滑点估算引擎
+│   ├── mev-dex-wrapper.ts         # v5: MEV 防护 DEX 包装器
+│   ├── flash-loan-executor.ts     # v5: 闪电贷执行器
+│   └── aggregator.ts              # v5: 多 DEX 聚合器
 ├── data/
 │   ├── database.ts                # 兼容层
 │   ├── candle-collector.ts        # K 线采集
@@ -399,6 +427,7 @@ src/
 │   ├── backtest-engine.ts         # 回测引擎
 │   ├── walk-forward.ts            # Walk-Forward 分析
 │   ├── parameter-optimizer.ts     # 网格搜索优化
+│   ├── monte-carlo.ts             # v5: 蒙特卡洛模拟
 │   └── index.ts                   # 导出
 ├── portfolio/
 │   └── portfolio-manager.ts       # 投资组合（带缓存）
@@ -421,7 +450,9 @@ src/
 │   ├── metrics-collector.ts       # Prometheus 指标
 │   ├── notification-channel-ws.ts # WebSocket 通知
 │   ├── auth.ts                    # v4: JWT 认证
-│   └── api-keys.ts                # v4: API Key 管理
+│   ├── api-keys.ts                # v4: API Key 管理
+│   ├── auth-middleware.ts         # v5: Auth 中间件
+│   └── api-routes.ts              # v5: API 路由（~30 端点）
 └── utils/
     ├── logger.ts                  # 日志（Winston）
     ├── structured-logger.ts       # v4: JSON 结构化日志
@@ -459,7 +490,7 @@ curl http://localhost:3088/metrics
 ## 开发
 
 ```bash
-npm test              # 运行 1023 个测试（44 个测试文件）
+npm test              # 运行 1567 个测试（59 个测试文件）
 npm run test:watch    # 监听模式
 npm run test:coverage # 覆盖率报告
 npm run lint          # ESLint 检查
@@ -474,7 +505,7 @@ npm run format        # Prettier 格式化
 - **配置校验**: Zod v4
 - **Web**: Express + WebSocket
 - **Dashboard**: React 18 + Vite + lightweight-charts + react-router-dom
-- **测试**: Vitest（1023 tests, 44 files）
+- **测试**: Vitest（1567 tests, 59 files）
 - **日志**: Winston + JSON 结构化日志
 - **配置**: YAML + dotenv + 热重载
 - **部署**: Docker

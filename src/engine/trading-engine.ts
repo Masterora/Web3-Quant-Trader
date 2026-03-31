@@ -19,11 +19,19 @@ import { EventBus } from '../core/event-bus';
 import { Events } from '../core/events';
 import { StrategyRegistry } from '../strategies/registry';
 import type { IDatabase } from '../data/db/interface';
+import type { AdaptiveThrottle } from './adaptive-throttle';
+import type { DegradedModeManager } from './degraded-mode';
+import type { StateCheckpoint, CheckpointData } from '../process/state-checkpoint';
+import type { Heartbeat } from '../process/heartbeat';
 
 export interface TradingEngineDeps {
   eventBus?: EventBus;
   strategyRegistry?: StrategyRegistry;
   db?: IDatabase;
+  adaptiveThrottle?: AdaptiveThrottle;
+  degradedMode?: DegradedModeManager;
+  stateCheckpoint?: StateCheckpoint;
+  heartbeat?: Heartbeat;
 }
 
 /**
@@ -55,9 +63,19 @@ export class TradingEngine {
   private eventBus?: EventBus;
   private strategyRegistry?: StrategyRegistry;
 
+  // v5 modules (optional, backward-compatible)
+  private adaptiveThrottle?: AdaptiveThrottle;
+  private degradedMode?: DegradedModeManager;
+  private stateCheckpoint?: StateCheckpoint;
+  private heartbeat?: Heartbeat;
+
   constructor(deps?: TradingEngineDeps) {
     this.eventBus = deps?.eventBus;
     this.strategyRegistry = deps?.strategyRegistry;
+    this.adaptiveThrottle = deps?.adaptiveThrottle;
+    this.degradedMode = deps?.degradedMode;
+    this.stateCheckpoint = deps?.stateCheckpoint;
+    this.heartbeat = deps?.heartbeat;
 
     this.candleCollector = new CandleCollector();
     this.priceFeed = new PriceFeed(this.candleCollector);
@@ -256,6 +274,13 @@ export class TradingEngine {
   private async mainLoop(): Promise<void> {
     if (!this.isRunning) return;
 
+    // v5: Skip processing if degraded mode is active
+    if (this.degradedMode?.isActive()) {
+      this.logger.debug('Degraded mode active, skipping main loop iteration');
+      this.heartbeat?.beat();
+      return;
+    }
+
     const config = getConfig();
 
     const enabledPairs = config.tradingPairs.filter(p => p.enabled);
@@ -268,6 +293,25 @@ export class TradingEngine {
         this.logger.error(`Error analyzing ${enabledPairs[i].name}: ${(results[i] as PromiseRejectedResult).reason}`);
       }
     }
+
+    // v5: Save checkpoint after main loop iteration
+    if (this.stateCheckpoint) {
+      const checkpointData: CheckpointData = {
+        timestamp: Date.now(),
+        loopCount: 0,
+        lastProcessedPairs: enabledPairs.map(p => p.name),
+        lastSignals: Object.fromEntries(
+          Array.from(this.lastSignals.entries()).map(([k, v]) => [k, { signal: v.signal, strength: v.strength, timestamp: v.timestamp }])
+        ),
+        engineState: 'running',
+      };
+      this.stateCheckpoint.save(checkpointData).catch(err =>
+        this.logger.error(`Checkpoint save failed: ${err}`)
+      );
+    }
+
+    // v5: Beat heartbeat at end of each iteration
+    this.heartbeat?.beat();
   }
 
   /**
@@ -357,7 +401,8 @@ export class TradingEngine {
 
     // 计算仓位大小
     const positionValue = this.riskManager.calculatePositionSize(signal, portfolioValue, cashBalance);
-    const amount = positionValue / currentPrice;
+    const adaptiveScale = this.adaptiveThrottle?.getPositionScale() ?? 1.0;
+    const amount = (positionValue * adaptiveScale) / currentPrice;
 
     // 限制交易量
     const clampedAmount = Math.max(pairConfig.minTradeAmount, Math.min(pairConfig.maxTradeAmount, amount));
@@ -539,4 +584,8 @@ export class TradingEngine {
   getEventBus(): EventBus | undefined { return this.eventBus; }
   getStrategyRegistry(): StrategyRegistry | undefined { return this.strategyRegistry; }
   getStrategies(): Map<string, BaseStrategy> { return this.strategies; }
+  getAdaptiveThrottle(): AdaptiveThrottle | undefined { return this.adaptiveThrottle; }
+  getDegradedMode(): DegradedModeManager | undefined { return this.degradedMode; }
+  getStateCheckpoint(): StateCheckpoint | undefined { return this.stateCheckpoint; }
+  getHeartbeat(): Heartbeat | undefined { return this.heartbeat; }
 }
