@@ -5,6 +5,9 @@ import { getLogger } from '../../utils/logger';
 import type { Candle, Trade, Position, PortfolioSnapshot } from '../../utils/types';
 import type { ExchangeOrder } from '../../exchanges/interfaces';
 import type { IDatabase, RiskState, SignalRecord, DailyStats, GridOrder } from './interface';
+import { MigrationRunner } from './migration-runner';
+import { migration004 } from './migrations/004_add_checkpoints_table';
+import { migration005 } from './migrations/005_event_store';
 
 /**
  * SQLite adapter implementing IDatabase via sql.js (WASM).
@@ -36,6 +39,7 @@ export class SqliteAdapter implements IDatabase {
     }
 
     this.createTables();
+    new MigrationRunner(this.db).run([migration004, migration005]);
     this.saveTimer = setInterval(() => this.save(), 30000);
     this.logger.info(`SQLite database initialized at ${this.dbPath}`);
   }

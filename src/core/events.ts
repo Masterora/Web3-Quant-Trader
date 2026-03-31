@@ -38,6 +38,14 @@ export enum Events {
 
   // System
   ERROR             = 'system:error',
+
+  // v6: New event types
+  MEMPOOL_TX            = 'mempool:tx',
+  LIQUIDATION_DETECTED  = 'liquidation:detected',
+  SENTIMENT_UPDATE      = 'sentiment:update',
+  CLUSTER_STATE_CHANGE  = 'cluster:state_change',
+  VAR_UPDATE            = 'var:update',
+  STRATEGY_SWAPPED      = 'strategy:swapped',
 }
 
 // ---- Event Payload Types ----
@@ -106,5 +114,55 @@ export interface OrderEventPayload {
   price: number;
   amount: number;
   filledAmount: number;
+  timestamp: number;
+}
+
+// ---- v6: New Event Payload Types ----
+
+export interface MempoolTxPayload {
+  txHash: string;
+  from: string;
+  to: string;
+  valueUSD: number;
+  type: 'swap' | 'transfer' | 'liquidation';
+  timestamp: number;
+}
+
+export interface LiquidationPayload {
+  protocol: string;
+  collateralToken: string;
+  debtToken: string;
+  amountUSD: number;
+  timestamp: number;
+}
+
+export interface SentimentUpdatePayload {
+  pair: string;
+  score: number;
+  volume: number;
+  source: string;
+  timestamp: number;
+}
+
+export interface ClusterStatePayload {
+  instanceId: string;
+  isLeader: boolean;
+  peers: string[];
+  timestamp: number;
+}
+
+export interface VarUpdatePayload {
+  var95: number;
+  var99: number;
+  cvar95: number;
+  totalValue: number;
+  timestamp: number;
+}
+
+export interface StrategySwappedPayload {
+  pair: string;
+  oldStrategy: string;
+  newStrategy: string;
+  reason: string;
   timestamp: number;
 }

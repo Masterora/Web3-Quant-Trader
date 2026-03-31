@@ -40,7 +40,7 @@ import { ApiKeyManager } from './web/api-keys';
 import { TelegramBot } from './notifications/channels/telegram-bot';
 
 /**
- * Web3 Quant Trader v5.0.0 - Main Entry Point
+ * Web3 Quant Trader v6.0.0 - Main Entry Point
  */
 
 async function main(): Promise<void> {
@@ -51,7 +51,7 @@ async function main(): Promise<void> {
   const logger = initLogger(config.logging.level, config.logging.file, config.logging.console);
 
   logger.info('======================================================');
-  logger.info('       Web3 Quant Trader v5.0.0                       ');
+  logger.info('       Web3 Quant Trader v6.0.0                       ');
   logger.info('       Automated Cryptocurrency Trading Bot            ');
   logger.info('======================================================');
   logger.info('');

@@ -1,4 +1,4 @@
-# Web3 Quant Trader v5.0.0
+# Web3 Quant Trader v6.0.0
 
 全自动 Web3 加密货币量化交易机器人。无需手动操作，自动分析市场、生成交易信号、执行买卖。
 
@@ -31,54 +31,99 @@ npm run dev
 docker-compose up -d
 ```
 
-## v5.0.0 新增功能
+## v6.0.0 新增功能
 
-### 全模块运行时接线（零死代码）
+### 事件驱动架构
 
-- **真正的 DI 容器接线** — 所有 v4 模块（GracefulShutdown、Heartbeat、StateCheckpoint、AdaptiveThrottle、DegradedMode、AlertEscalation、AuthManager、ApiKeyManager、AccountManager、VaR/CVaR、Reports、TelegramBot）全部在 `index.ts` 中启动，**零死代码**
-- **Alpha 策略集成** — AlphaStrategy 包装 SignalAggregator，注册为 `alpha_composite` 可执行策略
-- **Auth 中间件** — JWT Bearer + API Key + 旧密码兼容，/health /metrics 免认证
-- **新 API 端点** — /api/auth/login, /api/accounts, /api/risk/var, /api/risk/analytics, /api/alpha/factors, /api/api-keys 等 ~30 个端点
-- **VaR 分析服务** — 定期计算 VaR/CVaR + Portfolio Analytics，EventBus 广播 + API 暴露
+- **强类型 EventBus** — `TypedEventBus<EventMap>` 编译期类型安全 on/emit，含 traceId 传播
+- **事件溯源** — `EventStore` 持久化事件到 DB，按类型/时间/traceId 查询，支持 CAS 序列号
+- **事件重放** — `EventReplayer` 可变速回放事件流，支持过滤、暂停、中断
 
-### DeFi 高级功能
+### 分布式追踪 (OpenTelemetry 兼容)
 
-- **MEV 防护 DEX 包装器** — 滑点估算 + 三明治攻击检测 + Flashbots 私有交易池
-- **闪电贷套利** — 跨 DEX 价差检测 + Aave V3 闪电贷编码 + 盈利性计算（含 gas + 手续费）
-- **多 DEX 聚合器** — 并行报价 + gas 调整最优路由 + 拆单优化（greedy split）
-- **LP 做市策略** — Uniswap V3 集中流动性：ATR 自动区间、偏离再平衡、无常损失计算、手续费收割
+- **W3C Trace Context** — `00-traceId-spanId-flags` 标准格式
+- **Span/Tracer** — 父子 Span、属性标注、状态码、批量导出
+- **多种导出器** — Console、StructuredLogger、OTLP HTTP，支持采样率配置
 
-### 量化深度（Bonus）
+### 量化回测进阶
 
-- **蒙特卡洛模拟** — Bootstrap + GBM 路径、置信区间、破产概率、可复现种子
-- **风险预算管理** — equal_risk / inverse_vol / manual 三种分配法、日度风险追踪
-- **相关性矩阵** — Pearson NxN + PCA 特征分解 + 市场 regime 检测
-- **协整分析** — Engle-Granger 检验 + ADF 统计 + 半衰期 + 配对排名
-- **滑点引擎** — √impact 模型 + 自适应容忍度 + 历史填充追踪
+- **压力测试框架** — 闪崩/持续下跌/波动率飙升/流动性枯竭 4 种预设场景 + 自定义注入
+- **统计工具箱** — skewness、kurtosis、置信区间、bootstrap 重采样、相关性/协方差
+- **遗传算法优化器** — 锦标赛选择 + 均匀交叉 + 高斯变异 + 精英保留，高维参数搜索替代网格搜索
+- **配对选择引擎** — 协整强度 + 价差波动率 + 半衰期排序，自动发现最佳交易对
+
+### DEX 实战深化
+
+- **智能拆单路由** — 多池拆单最小化滑点，贪心 + 二分搜索优化算法
+- **流动性分析器** — 链上 Reserves 快照 + TTL 缓存 + 流动性深度评估
+
+### 分布式集群模式
+
+- **文件锁 Leader 选举** — 租约续期 + 自动故障转移，零外部依赖
+- **策略分片** — Hash / Round-Robin 交易对分配，多实例负载均衡
+- **共享状态** — 文件级 CAS (Compare-And-Swap) 原子操作
+
+### 链上数据分析
+
+- **Mempool 分析器** — Pending tx 分类（swap/liquidation/transfer/approval），巨鲸检测
+- **清算监控** — Aave/Compound 清算瀑布检测 + 清算压力指标 (0-1)
+- **链上 Alpha 因子** — 巨鲸方向 (0.6 权重) + 清算压力 (0.4 权重)  → [-1, +1]
+
+### 社交舆情分析
+
+- **加密词典评分** — 43 个加密专用词（bullish/bearish/fear/greed）+ 否定词处理
+- **多源舆情流** — Twitter/Discord/Reddit/自定义源聚合 + 滚动快照
+- **舆情 Alpha 因子** — 实时舆情评分 → [-1, +1]
+
+### 运维增强
+
+- **Feature Flag** — 布尔/百分比/字符串/JSON 标志、变更订阅、运行时开关
+- **策略热切换** — 蓝绿部署、金丝雀流量切分 (可配 %)、自动提升/回滚
+- **策略版本管理** — 版本注册、A/B 测试、性能历史追踪
+- **Grafana Dashboard 导出** — 自动生成 11 面板 Dashboard JSON，配合 /metrics
+
+### E2E 集成测试
+
+- **Mock Exchange** — 确定性成交 + 可配置延迟/失败率/滑点
+- **场景构建器** — 上涨/下跌/横盘/闪崩/V 形反弹 K 线生成
+- **全管线测试** — 信号→风控→下单→成交→事件存储→重放验证
+
+### v5.0.0 功能（全部保留）
+
+- **全模块 DI 接线** — 零死代码，所有模块运行时注册
+- **Alpha 策略集成** — `alpha_composite` 多因子聚合策略
+- **Auth 中间件** — JWT + API Key + 旧密码兼容
+- **VaR 分析服务** — 定期 VaR/CVaR + Portfolio Analytics
+- **MEV 防护** — 滑点估算 + 三明治攻击检测 + Flashbots
+- **闪电贷套利** — Aave V3 闪电贷 + 跨 DEX 价差检测
+- **多 DEX 聚合器** — 并行报价 + 最优路由 + 拆单优化
+- **LP 做市** — Uniswap V3 集中流动性做市
+- **蒙特卡洛模拟** — Bootstrap + GBM 路径
+- **风险预算管理** — equal_risk / inverse_vol / manual
+- **相关性矩阵** — Pearson NxN + PCA + regime 检测
+- **协整分析** — Engle-Granger + ADF + 半衰期
+- **滑点引擎** — √impact 模型
 
 ### v4.0.0 功能（全部保留并已接线）
 
 - **优雅停机** — 按优先级执行 shutdown handlers，30s 超时强制退出
 - **心跳 + 看门狗** — 主循环卡死检测，超时自动告警
 - **断点续跑** — 每轮 mainLoop 写 checkpoint，崩溃后从中断处继续
-- **自适应限仓降频** — 胜率下降自动缩仓降频：>60% 正常、40-60% 缩 30%、<40% 缩 70%、<20% 暂停
-- **降级模式** — 价格源/交易所/数据库故障独立降级，自动从只平仓→暂停→恢复
-- **结构化日志** — JSON 格式，自动脱敏 apiKey/secret/password/token
-- **告警升级** — Level 1 Telegram/Discord → Level 2 钉钉 → Level 3 邮件，5 分钟去重
-- **多因子 Alpha 框架** — 5 个内置因子：动量、均值回归、波动率、成交量、资金费率
-- **信号聚合器** — 多因子加权聚合 + 信号衰减 + 冲突检测（强分歧→HOLD）
-- **Funding Rate 套利** — 正 funding 做空合约+做多现货，负 funding 反向，delta neutral
-- **自适应参数** — 每 N 笔交易后 Nelder-Mead 微调参数，浮动不超过 ±30%
-- **Tick 级高频框架** — 基于 WS tick 数据，订单簿 imbalance 检测 + 成交流分析
-- **策略模板引擎** — JSON 定义节点（指标/条件/信号）+ 边（数据流）→ 可执行策略
-- **多账户管理** — 每账户独立风控 + 全局风控叠加，支持 enable/disable
-- **组合级 VaR/CVaR** — 历史模拟法 + 参数法 VaR (95%/99%)、条件 VaR (Expected Shortfall)
-- **JWT 认证** — SHA-256 密码哈希、HMAC-SHA256 Token 签发/刷新、admin/viewer 角色
-- **API Key 管理** — `wqt_` 前缀密钥生成/撤销、IP 白名单、读/交易/管理权限
-- **交互式 Telegram Bot** — /status /positions /close /pause /resume /report /set stoploss
-- **日/周/月报生成** — Markdown 格式，含 P&L、胜率、盈亏比、基准对比、Top 交易
-- **钉钉通知** — 钉钉机器人 Webhook
-- **邮件通知** — 内置 SMTP 客户端
+- **自适应限仓降频** — 胜率下降自动缩仓降频
+- **降级模式** — 价格源/交易所/数据库故障独立降级，自动恢复
+- **结构化日志** — JSON 格式，自动脱敏
+- **告警升级** — Level 1 Telegram/Discord → Level 2 钉钉 → Level 3 邮件
+- **多因子 Alpha** — 5 个内置因子 + 信号聚合
+- **Funding Rate 套利** — delta neutral
+- **自适应参数** — Nelder-Mead 微调
+- **Tick 级高频** — 订单簿 imbalance + 成交流分析
+- **策略模板引擎** — JSON 定义可执行策略
+- **多账户管理** — 独立风控 + 全局叠加
+- **VaR/CVaR** — 历史模拟 + 参数法
+- **JWT 认证 + API Key 管理**
+- **交互式 Telegram Bot**
+- **日/周/月报** — Markdown 格式
+- **钉钉 + 邮件通知**
 
 ## 功能
 
@@ -111,6 +156,8 @@ docker-compose up -d
 | Volatility | 波动率 | ATR 比率 → 高波负值、低波正值 |
 | Volume | 成交量 | OBV 斜率 + VWAP 偏离 → -1~+1 |
 | Funding Rate | 基本面 | 资金费率偏离 → -1~+1 |
+| Onchain | 链上 (v6) | 巨鲸方向 + 清算压力 → -1~+1 |
+| Social Sentiment | 舆情 (v6) | 多源舆情评分 → -1~+1 |
 
 ### 做多做空
 
@@ -145,6 +192,7 @@ SMA, EMA, RSI, MACD, Bollinger Bands, ATR, Stochastic, VWAP, OBV, Williams %R, A
 - **蒙特卡洛模拟** — Bootstrap + GBM 路径生成、置信区间、破产概率 (v5)
 - **相关性矩阵** — Pearson NxN + PCA 特征分解 + regime 检测 (v5)
 - **协整分析** — Engle-Granger 检验 + ADF + 半衰期 (v5)
+- **压力测试** — 闪崩/波动率飙升/流动性枯竭场景注入 (v6)
 
 ### 多链 + 多交易所
 
@@ -184,7 +232,7 @@ npm run dashboard:build  # 构建到 dist/dashboard/
 - **交易对详情页** — `/pair/:pair` 查看单币种图表和交易
 - **回测** — 选择策略/交易对/天数，一键回测
 - **Walk-Forward 分析** — 滚动窗口评估泛化能力
-- **参数优化** — 网格搜索最优参数
+- **参数优化** — 网格搜索 + 遗传算法最优参数
 - **回测对比** — 2-4 个策略权益曲线叠加比较
 - **策略管理** — 查看所有已注册策略、交易对配置、风控参数
 
@@ -201,7 +249,9 @@ curl -X POST http://localhost:3088/api/backtest \
 
 **Walk-Forward 分析**：滚动 train/test 窗口（默认 60/20/10 天），检验策略在样本外的表现。输出一致性比率和拼接权益曲线。
 
-**参数优化**：指定参数范围和步长，网格搜索所有组合，按 Sharpe 排序返回 Top N。
+**参数优化**：网格搜索 + 遗传算法（锦标赛选择、均匀交叉、高斯变异），高维参数空间效率提升 100x。
+
+**压力测试**：闪崩/持续下跌/波动率飙升/流动性枯竭场景注入，评估策略极端行情表现。
 
 ### 通知（6 个渠道）
 
@@ -224,6 +274,7 @@ curl -X POST http://localhost:3088/api/backtest \
 - **原子写入** — `.tmp` + rename，Windows 自动 fallback copy
 - **数据库事务** — 批量操作一致性
 - **数据库迁移** — 自动升级 schema
+- **事件溯源** — 事件持久化 + 序列号 + 查询 + 重放 (v6)
 - 自动保存（每 30 秒 + 关闭时同步写入）
 - K线、交易、持仓、快照、信号、每日统计、风控状态、网格订单、统一订单、检查点
 
@@ -322,36 +373,42 @@ src/
 ├── config/
 │   ├── schema.ts                  # Zod 运行时校验
 │   ├── index.ts                   # 配置加载（YAML + 环境变量）
-│   └── hot-reload.ts              # 配置热重载（fs.watch + SIGHUP）
+│   ├── hot-reload.ts              # 配置热重载（fs.watch + SIGHUP）
+│   └── feature-flags.ts           # v6: Feature Flag 管理
 ├── core/
 │   ├── container.ts               # DI 依赖注入容器（resolveAll）
 │   ├── tokens.ts                  # 服务 Token
 │   ├── event-bus.ts               # 事件总线
-│   └── events.ts                  # 事件类型定义
+│   ├── events.ts                  # 事件类型定义 + EventMap
+│   ├── typed-event-bus.ts         # v6: 强类型 EventBus
+│   ├── event-store.ts             # v6: 事件溯源存储
+│   └── event-replay.ts            # v6: 事件重放器
 ├── shared/
 │   └── types.ts                   # 前后端共享 WsEvent 类型
-├── alpha/                         # v4: 多因子 Alpha 框架
+├── alpha/                         # v4+v6: 多因子 Alpha 框架
 │   ├── factor.ts                  # IAlphaFactor 接口
 │   ├── factor-registry.ts         # 因子注册中心
 │   ├── signal-aggregator.ts       # 多因子信号聚合
 │   ├── math-utils.ts              # 指标计算工具
-│   └── factors/                   # 5 个内置因子
+│   ├── pair-selector.ts           # v6: 配对选择引擎
+│   └── factors/                   # 7 个内置因子
 │       ├── momentum-factor.ts
 │       ├── mean-reversion-factor.ts
 │       ├── volatility-factor.ts
 │       ├── volume-factor.ts
-│       └── funding-rate-factor.ts
+│       ├── funding-rate-factor.ts
+│       ├── onchain-factor.ts          # v6: 链上因子
+│       └── social-sentiment-factor.ts # v6: 舆情因子
 ├── strategies/
 │   ├── base-strategy.ts           # 策略基类（async analyze）
 │   ├── registry.ts                # 策略注册中心
+│   ├── hot-swap.ts                # v6: 策略热切换
+│   ├── strategy-versioning.ts     # v6: 策略版本管理
 │   ├── template-engine.ts         # v4: JSON 策略模板引擎
 │   ├── funding-rate-arb.ts        # v4: Funding Rate 套利
 │   ├── adaptive-params.ts         # v4: 自适应参数
 │   ├── tick-framework.ts          # v4: Tick 级高频框架
 │   ├── templates/                 # v4: 预置策略模板
-│   │   ├── golden-cross.json
-│   │   ├── rsi-divergence.json
-│   │   └── breakout-pullback.json
 │   ├── ma-crossover.ts            # MA 均线交叉
 │   ├── rsi-strategy.ts            # RSI 策略
 │   ├── macd-strategy.ts           # MACD 策略
@@ -392,7 +449,20 @@ src/
 │   ├── funding-monitor.ts         # Funding Rate 监控
 │   ├── risk-budget.ts             # v5: 风险预算管理
 │   ├── risk-analytics-service.ts  # v5: 定期 VaR + Analytics 服务
-│   └── correlation-matrix.ts      # v5: 相关性矩阵 + PCA
+│   └── correlation-matrix.ts      # v5+v6: 相关性矩阵 + PCA + 高/逆相关查询
+├── cluster/                       # v6: 分布式集群
+│   ├── cluster-manager.ts         # 实例生命周期 + 对等发现
+│   ├── leader-election.ts         # 文件锁 Leader 选举
+│   ├── strategy-sharder.ts        # Hash/Round-Robin 分片
+│   ├── shared-state.ts            # 文件级 CAS 共享状态
+│   └── index.ts                   # Barrel exports
+├── observability/                 # v6: 可观测性
+│   ├── span.ts                    # Span（traceId/spanId/parent）
+│   ├── tracer.ts                  # Tracer（startSpan/withSpan）
+│   ├── trace-context.ts           # W3C traceparent
+│   ├── trace-exporter.ts          # Console/Log/OTLP 导出器
+│   ├── grafana-export.ts          # Grafana Dashboard JSON 导出
+│   └── index.ts                   # Barrel exports
 ├── process/                       # v4: 进程管理
 │   ├── lifecycle.ts               # 优雅停机
 │   ├── heartbeat.ts               # 心跳 + 看门狗
@@ -409,25 +479,41 @@ src/
 │   ├── price-feed.ts              # 价格服务（REST + WS）
 │   ├── ws-price-stream.ts         # WebSocket 流
 │   ├── binance-ws-stream.ts       # Binance WS 适配
-│   ├── mev-protection.ts          # v5: MEV 防护（三明治检测 + Flashbots）
+│   ├── mev-protection.ts          # v5: MEV 防护
 │   ├── slippage-engine.ts         # v5: 滑点估算引擎
 │   ├── mev-dex-wrapper.ts         # v5: MEV 防护 DEX 包装器
 │   ├── flash-loan-executor.ts     # v5: 闪电贷执行器
-│   └── aggregator.ts              # v5: 多 DEX 聚合器
+│   ├── aggregator.ts              # v5: 多 DEX 聚合器
+│   ├── route-splitter.ts          # v6: 智能拆单路由
+│   └── liquidity-analyzer.ts      # v6: 流动性分析器
 ├── data/
 │   ├── database.ts                # 兼容层
 │   ├── candle-collector.ts        # K 线采集
 │   ├── indicators.ts              # 技术指标计算
+│   ├── onchain/                   # v6: 链上数据
+│   │   ├── mempool-analyzer.ts    # Mempool 分析
+│   │   ├── liquidation-monitor.ts # 清算监控
+│   │   ├── onchain-types.ts       # 链上事件类型
+│   │   └── index.ts               # Barrel exports
+│   ├── sentiment/                 # v6: 舆情数据
+│   │   ├── lexicon-scorer.ts      # 加密词典评分
+│   │   ├── sentiment-stream.ts    # 多源舆情聚合
+│   │   ├── twitter-source.ts      # Twitter API v2
+│   │   └── discord-source.ts      # Discord Webhook
 │   └── db/
 │       ├── interface.ts           # IDatabase 接口
 │       ├── sqlite-adapter.ts      # SQLite 适配器
 │       ├── migration-runner.ts    # 数据库迁移
-│       └── migrations/            # 迁移脚本
+│       └── migrations/            # 迁移脚本（含 v6 事件表）
 ├── backtest/
 │   ├── backtest-engine.ts         # 回测引擎
 │   ├── walk-forward.ts            # Walk-Forward 分析
 │   ├── parameter-optimizer.ts     # 网格搜索优化
 │   ├── monte-carlo.ts             # v5: 蒙特卡洛模拟
+│   ├── stress-testing.ts          # v6: 压力测试框架
+│   ├── statistics.ts              # v6: 统计工具箱
+│   ├── genetic-optimizer.ts       # v6: 遗传算法优化器
+│   ├── genetic-types.ts           # v6: 遗传算法类型
 │   └── index.ts                   # 导出
 ├── portfolio/
 │   └── portfolio-manager.ts       # 投资组合（带缓存）
@@ -485,12 +571,15 @@ curl http://localhost:3088/health
 
 # Prometheus 指标
 curl http://localhost:3088/metrics
+
+# Grafana Dashboard（自动生成）
+# 代码中调用 GrafanaExporter.exportJSON() 导出 Dashboard JSON，导入 Grafana
 ```
 
 ## 开发
 
 ```bash
-npm test              # 运行 1567 个测试（59 个测试文件）
+npm test              # 运行 2026 个测试（74 个测试文件）
 npm run test:watch    # 监听模式
 npm run test:coverage # 覆盖率报告
 npm run lint          # ESLint 检查
@@ -505,9 +594,10 @@ npm run format        # Prettier 格式化
 - **配置校验**: Zod v4
 - **Web**: Express + WebSocket
 - **Dashboard**: React 18 + Vite + lightweight-charts + react-router-dom
-- **测试**: Vitest（1567 tests, 59 files）
+- **测试**: Vitest（2026 tests, 74 files）
 - **日志**: Winston + JSON 结构化日志
-- **配置**: YAML + dotenv + 热重载
+- **追踪**: W3C Trace Context + OTel 兼容 Span/Tracer (v6)
+- **配置**: YAML + dotenv + 热重载 + Feature Flags (v6)
 - **部署**: Docker
 - **ML**: ONNX Runtime（可选）
 - **认证**: JWT (HMAC-SHA256) + API Key

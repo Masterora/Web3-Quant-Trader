@@ -57,10 +57,15 @@ export class StateCheckpoint {
         // Access the underlying sql.js database through the adapter.
         // IDatabase exposes insertSignal, etc. but not raw SQL.
         // We use a safe workaround: cast to any to call run() which exists on SqliteAdapter.
-        (this.db as any).run?.(
-          `INSERT OR REPLACE INTO ${TABLE_NAME} (key, value_json, updated_at) VALUES (?, ?, ?)`,
-          [CHECKPOINT_KEY, json, Date.now()],
-        ) ?? this.fallbackSave(json);
+        const runFn = (this.db as any).run;
+        if (typeof runFn === 'function') {
+          runFn.call(this.db,
+            `INSERT OR REPLACE INTO ${TABLE_NAME} (key, value_json, updated_at) VALUES (?, ?, ?)`,
+            [CHECKPOINT_KEY, json, Date.now()],
+          );
+        } else {
+          this.fallbackSave(json);
+        }
       });
       this.logger.debug('Checkpoint saved');
     } catch (err) {

@@ -169,6 +169,56 @@ export class CorrelationMatrixCalculator {
     return results;
   }
 
+  // Get pairs with |correlation| >= threshold, sorted by absolute correlation descending
+  getHighlyCorrelated(
+    result: CorrelationResult,
+    threshold: number = 0.8,
+  ): Array<{ pairA: string; pairB: string; correlation: number }> {
+    const pairs: Array<{ pairA: string; pairB: string; correlation: number }> = [];
+
+    for (let i = 0; i < result.assets.length; i++) {
+      for (let j = i + 1; j < result.assets.length; j++) {
+        const corr = result.matrix[i][j];
+        if (Math.abs(corr) >= threshold) {
+          pairs.push({
+            pairA: result.assets[i],
+            pairB: result.assets[j],
+            correlation: corr,
+          });
+        }
+      }
+    }
+
+    // Sort by absolute correlation descending
+    pairs.sort((a, b) => Math.abs(b.correlation) - Math.abs(a.correlation));
+    return pairs;
+  }
+
+  // Get pairs with correlation <= threshold (inverse/negatively correlated)
+  getInverseCorrelated(
+    result: CorrelationResult,
+    threshold: number = -0.5,
+  ): Array<{ pairA: string; pairB: string; correlation: number }> {
+    const pairs: Array<{ pairA: string; pairB: string; correlation: number }> = [];
+
+    for (let i = 0; i < result.assets.length; i++) {
+      for (let j = i + 1; j < result.assets.length; j++) {
+        const corr = result.matrix[i][j];
+        if (corr <= threshold) {
+          pairs.push({
+            pairA: result.assets[i],
+            pairB: result.assets[j],
+            correlation: corr,
+          });
+        }
+      }
+    }
+
+    // Sort by correlation ascending (most negative first)
+    pairs.sort((a, b) => a.correlation - b.correlation);
+    return pairs;
+  }
+
   // Export correlation matrix as heatmap data (for visualization)
   toHeatmapData(result: CorrelationResult): Array<{ x: string; y: string; value: number }> {
     const data: Array<{ x: string; y: string; value: number }> = [];
